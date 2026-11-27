@@ -12,7 +12,7 @@ const { createProductV3, b32 } = require("./helpers/diamond");
 const G1 = 77n;
 const abi = ethers.AbiCoder.defaultAbiCoder();
 const PAYLOAD_T = "tuple(uint8 kind,uint64 productId,bytes32 requestId,uint256 settlementId,uint8 flag,bytes32 account,bytes32 vault,uint256 amount,uint256 aux,bytes32[] addrs,uint256[] nums,bytes data,uint32 chunkIndex,uint32 chunkCount)";
-const DOMAIN = ethers.getBytes("0x4f6d6e694669476174657761792f7631"); // MessageGateway.SIGNING_DOMAIN
+const DOMAIN = ethers.toUtf8Bytes("Mulle-Gateway/v1"); // MessageGateway.SIGNING_DOMAIN
 const KEYS = [1, 2, 3].map((i) => new ethers.SigningKey("0x" + i.toString(16).padStart(64, "0")));
 const ADDR = KEYS.map((k) => ethers.computeAddress(k.publicKey));
 const payload = (over) => Object.assign({ kind: 0, productId: PID, requestId: ethers.ZeroHash, settlementId: 0n, flag: 0, account: ethers.ZeroHash, vault: ethers.ZeroHash, amount: 0n, aux: 0n, addrs: [], nums: [], data: "0x", chunkIndex: 0, chunkCount: 0 }, over);
