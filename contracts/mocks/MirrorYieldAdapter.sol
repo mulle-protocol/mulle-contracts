@@ -37,7 +37,7 @@ contract MirrorYieldAdapter is MockYieldAdapter {
     /// @dev Interest reserve: separate USDC used to pay out interest (not part of the valuation).
     ///      Stored in a fixed slot because NamedMockAdapter.displayName follows this contract's storage, so a new
     ///      regular state variable would shift slots in existing proxies.
-    bytes32 private constant RESERVE_SLOT = 0x12681221f0099750439a4d87efeb96ac2a29b8de1afb7d8464449f5bfdb61d43;
+    bytes32 private constant RESERVE_SLOT = keccak256("mulle.mirror.interestReserve");
 
     event InterestFunded(address indexed from, uint256 amount);
     event InterestPaid(uint256 amount);

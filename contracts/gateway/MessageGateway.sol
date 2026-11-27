@@ -13,7 +13,7 @@ interface IValuationTrancheCount { function trancheCount(uint64 pid) external vi
 /// @dev    Hub integration and transport selection are in OrchestratorHub (setGateway, setTransport).
 /// @notice A message = 185-byte envelope + packed payload + attester signatures. The envelope fixes the lane (both
 ///         chains, both gateways, sender, receiver) and `payload_hash`; attesters sign
-///         `keccak256(SIGNING_DOMAIN | envelope)` with secp256k1. Anyone may deliver (the signatures are the
+///         `keccak256("Mulle-Gateway/v1" | envelope)` with secp256k1. Anyone may deliver (the signatures are the
 ///         authorization); each (src, nonce) is processed once. Verification, replay marking and the handler call happen
 ///         in one transaction, so if the handler reverts nothing is recorded and the same signed message can be
 ///         delivered again. The non-EVM side applies the same verification rules.
@@ -24,7 +24,7 @@ interface IValuationTrancheCount { function trancheCount(uint64 pid) external vi
 ///         Deployed behind Proxy1967 via `initialize` (initial attesters are set without timelock).
 contract MessageGateway is Initializable, IMessageGateway {
     // Fixed 16-byte prefix of every signed envelope.
-    bytes16 internal constant SIGNING_DOMAIN = hex"4f6d6e694669476174657761792f7631";
+    bytes16 internal constant SIGNING_DOMAIN = "Mulle-Gateway/v1";
     uint8 internal constant ENVELOPE_VERSION = 1;
     uint256 internal constant ENVELOPE_LEN = 1 + 8 + 8 + 32 + 32 + 8 + 32 + 32 + 32; // 185
     /// @dev secp256k1 n/2; signatures with a larger s are malleable and rejected (same rule on both sides).
