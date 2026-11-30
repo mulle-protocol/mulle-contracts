@@ -24,6 +24,7 @@ messages through a cross-chain gateway.
 | `contracts/libraries/`, `contracts/interfaces/` | Shared libraries and interfaces |
 | `contracts/diamond/`, `contracts/proxy/` | EIP-2535 diamond base, ERC-1967 proxy and beacon |
 | `contracts/mocks/` | Test-only contracts |
+| `precompiles/` | Interfaces of the hub chain precompiles: tranche system, permissions, investments and tx registry (reference only, not compiled) |
 | `test/` | Hardhat tests |
 
 ## Build and test
@@ -85,7 +86,9 @@ Product `0x0000000400000003`:
 
 ## License
 
-MIT (see `LICENSE`), with one exception: `contracts/libraries/MorphoLoopLib.sol` is
-GPL-2.0-or-later because it builds on the Morpho Blue libraries. The Morpho adapters
-(`Erc4626VaultAdapter`, `NestMorphoLoopAdapter`) also import Morpho Blue libraries,
-which are GPL-2.0-or-later.
+MIT (see `LICENSE`), with two exceptions:
+
+- `contracts/libraries/MorphoLoopLib.sol` is GPL-2.0-or-later because it builds on the
+  Morpho Blue libraries. The Morpho adapters (`Erc4626VaultAdapter`, `NestMorphoLoopAdapter`)
+  also import Morpho Blue libraries, which are GPL-2.0-or-later.
+- The precompile interfaces in `precompiles/` are GPL-3.0-only.
