@@ -46,10 +46,6 @@ The hub runs on a private chain and is not listed here.
 
 Product `0x0000000400000001`.
 
-Mainnet runs an earlier version of four spoke Manager facets (`AdminFacet`, `RequestFacet`,
-`MsgFacet`, `ProductFacet`). `main` is ahead of mainnet; these facets ship with the next
-mainnet upgrade. Every other mainnet contract below matches `main`.
-
 | Contract | Address |
 | --- | --- |
 | Spoke manager (diamond) | [`0xe0e275fD823C0fD3F05C97C53508F0f6366F5031`](https://etherscan.io/address/0xe0e275fD823C0fD3F05C97C53508F0f6366F5031) |
