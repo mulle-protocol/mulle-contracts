@@ -2,16 +2,16 @@
     "name": "mulle-contracts",
     "version": "1.0.0",
     "description": "Mulle tranche protocol contracts: hub valuation, spoke manager, vaults and adapters",
+    "private": true,
     "scripts": {
         "test": "hardhat test",
         "compile": "hardhat compile"
     },
-    "dependencies": {
+    "devDependencies": {
         "@morpho-org/morpho-blue": "1.0.0",
         "@nomicfoundation/hardhat-network-helpers": "^1.0.12",
         "@nomicfoundation/hardhat-toolbox": "^6.1.0",
         "@openzeppelin/contracts": "5.0.0",
         "hardhat": "^2.22.3"
-    },
-    "private": true
+    }
 }
