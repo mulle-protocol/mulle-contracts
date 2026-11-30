@@ -85,4 +85,7 @@ Product `0x0000000400000003`:
 
 ## License
 
-MIT
+MIT (see `LICENSE`), with one exception: `contracts/libraries/MorphoLoopLib.sol` is
+GPL-2.0-or-later because it builds on the Morpho Blue libraries. The Morpho adapters
+(`Erc4626VaultAdapter`, `NestMorphoLoopAdapter`) also import Morpho Blue libraries,
+which are GPL-2.0-or-later.

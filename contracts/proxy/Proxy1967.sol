@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// OpenZeppelin Contracts (last updated v5.2.0) (proxy/ERC1967/ERC1967Proxy.sol)
+// Based on OpenZeppelin Contracts ERC1967Proxy (proxy/ERC1967/ERC1967Proxy.sol), modified to add an upgrade admin.
 
 pragma solidity ^0.8.21;
 
