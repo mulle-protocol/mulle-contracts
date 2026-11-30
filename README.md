@@ -85,4 +85,5 @@ Product `0x0000000400000003`:
 
 ## License
 
-MIT
+MIT (see `LICENSE`), except `contracts/libraries/MorphoLoopLib.sol`, which is
+GPL-2.0-or-later because it builds on the Morpho Blue libraries.
