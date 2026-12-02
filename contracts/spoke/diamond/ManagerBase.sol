@@ -37,6 +37,10 @@ abstract contract ManagerBase {
     event RedeemRequested(bytes32 indexed requestId, uint64 chainId, address indexed vault, address indexed controller, uint256 shares);
     event DepositReceived(uint64 indexed productId, uint64 chainId, address indexed vault, address indexed controller, address receiver, uint256 shares);
     event RedeemReceived(uint64 indexed productId, uint64 chainId, address indexed vault, address indexed controller, address receiver, uint256 assets);
+    /// @dev A request the hub returned instead of approving it (REQUEST_REFUND): kind 1 deposit (amount = assets),
+    ///      0 redeem (amount = escrowed shares).
+    event RequestRefundable(bytes32 indexed requestId, uint64 indexed productId, address indexed controller, uint8 kind, uint256 amount);
+    event RefundClaimed(bytes32 indexed requestId, uint64 indexed productId, address indexed controller, address receiver, uint8 kind, uint256 amount);
     /// @dev A claim collects all CLAIMABLE requests of a controller (ERC-7540 requestId 0). Emitted once per request,
     ///      before DepositReceived/RedeemReceived in the same tx. inAmt = requested amount (deposit assets or
     ///      redeem shares), outAmt = amount received (shares or assets).
@@ -136,6 +140,7 @@ abstract contract ManagerBase {
     error DepositsHalted();
     error SeniorCapReached(uint256 cap);
     error NotSettled();
+    error NotController();
     error NothingClaimable();
     error SweepExceedsDust();
     error FeeTankNotEmpty();

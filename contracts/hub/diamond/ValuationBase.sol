@@ -383,7 +383,7 @@ abstract contract ValuationBase {
         ValuationStorage.PendingReq[] storage q = P.pending;
         for (uint256 i = 0; i < q.length; i++) {
             if (q[i].orderType != 1) continue;
-            if (settled && !ValuationStorage.depositFits(q[i].amount, P.tr[q[i].tranche].settlePrice)) continue; // same check as RedeemLib.fund
+            if (settled && !ValuationStorage.depositOk(P.tr[q[i].tranche], q[i].tranche < jr, q[i].amount)) continue; // same check as RedeemLib.fund
             if (q[i].tranche < jr) sen += q[i].amount; else jv += q[i].amount;
         }
         return (sen, jv);

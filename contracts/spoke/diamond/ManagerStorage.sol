@@ -74,7 +74,8 @@ library ManagerStorage {
         // ── product cash accounting (total across products is Layout.cashTotal) ──
         // poolCash = all cash of this product. Earmarked portions within it: depositHold (deposits waiting for a
         // batch instruction), payoutAvail (payout funds, before approval), payoutReserve (approved redemptions
-        // waiting for claim). owedAssets = approved redemptions not yet claimed.
+        // waiting for claim), refundOwed (refunded deposits waiting for claim; at the end of the struct).
+        // owedAssets = approved redemptions not yet claimed.
         uint256 poolCash;
         uint256 owedAssets;
         uint256 payoutReserve;
@@ -109,6 +110,7 @@ library ManagerStorage {
         address[] payoutPartners;                      // partners that have ever had a non-zero total
         mapping(address => uint256) partnerPayoutCum;  // partner => total confirmed payout so far (never decreases)
         bool    gateFirst;                             // chain added to a running product; user deposits are rejected until the hub gate (first COLLECT) arrives
+        uint256 refundOwed;                            // refunded deposits not yet taken back with claimRefund; a separate portion of poolCash, kept apart from payout funds. Appended at the end
     }
 
     // ERC-7201 namespaced storage slot.

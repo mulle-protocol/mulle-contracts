@@ -11,15 +11,25 @@ contract MockInvestmentsV2 {
     event AllocationRecorded(bytes32 indexed requestId, uint64[] chains, bytes32[] adapters, uint256[] amounts);
     event AdapterValuationsRecorded(uint64 productId, uint256 settlementId, uint256 count);
     event SettlementRecorded(uint64 productId, uint256 settlementId, uint256 productNav);
+    event RefundRecorded(uint64 productId, bytes32 requestId);
     uint256 public approvalCalls;
     mapping(uint64 => mapping(uint256 => bool)) public valsRecorded;
     mapping(bytes32 => uint256) public requestedOf;
+    mapping(bytes32 => bool) public refundedOf;
     bytes32 public rejected; // approval batches containing this request are rejected (simulates a chunk that keeps failing)
     function setRejected(bytes32 requestId) external { rejected = requestId; }
 
     function record_investment_request(uint64 pid, bytes32 requestId, uint256 sid, uint64, bytes32 vault, bytes32 investor, uint256 amount, uint8 orderType) external {
         requestedOf[requestId] = amount;
         emit RequestRecorded(pid, requestId, sid, vault, investor, orderType);
+    }
+    /// @dev Like the real pallet, closes only recorded requests: an unknown or already refunded id reverts with
+    ///      RequestNotFound. Approval is not checked (storing every approval would raise the gas of large approval
+    ///      batches past other tests' gas limits).
+    function record_investment_refund(uint64 pid, bytes32 requestId) external {
+        require(requestedOf[requestId] != 0 && !refundedOf[requestId], "RequestNotFound");
+        refundedOf[requestId] = true;
+        emit RefundRecorded(pid, requestId);
     }
     function record_investment_approvals(uint64 pid, uint256 sid, IInvestmentsV2.InvestmentApprovalInput[] calldata a) external {
         approvalCalls++;

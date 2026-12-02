@@ -12,4 +12,5 @@ interface ITrancheVault {
     function gate() external view returns (address);
     function manager() external view returns (address);
     function isPartnerToken(address token) external view returns (bool);
+    function isOperator(address controller, address operator) external view returns (bool);
 }

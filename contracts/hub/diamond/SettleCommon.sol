@@ -45,6 +45,7 @@ abstract contract SettleCommon is ValuationBase {
             if (P.pending[i].state != ValuationStorage.REQ_CARRIED) continue;
             if (w != i) P.pending[w] = P.pending[i];
             P.pending[w].state = ValuationStorage.REQ_OPEN;
+            P.pending[w].carried = 1; // same slot; marks the request as refundable by the owner
             if (P.pending[w].orderType == 1) dep += P.pending[w].amount;
             w++;
         }

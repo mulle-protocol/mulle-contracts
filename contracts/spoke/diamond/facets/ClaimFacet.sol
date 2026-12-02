@@ -38,6 +38,33 @@ contract ClaimFacet is ManagerBase {
         emit RedeemReceived(pid, _s().localChainId, msg.sender, controller, receiver, assets);
     }
 
+    /// @notice Takes back a request the hub returned: assets for a deposit, the escrowed shares for a redeem. As with
+    ///         claimRedeem, the controller (or an operator it approved on the vault) chooses the receiver: shares must
+    ///         pass the whitelist hook, so a controller outside the whitelist cannot receive them directly.
+    function claimRefund(bytes32 requestId, address receiver) external nonReentrant {
+        SettleApplyLib.Req memory r = _s().reqOf[requestId];
+        if (r.status != SettleApplyLib.REFUNDABLE) revert NothingClaimable();
+        uint64 pid = uint64(uint256(requestId) >> 192);
+        ManagerStorage.Product storage P = _s().products[pid];
+        _live(P);
+        if (msg.sender != r.controller && !ITrancheVault(P.vaultOf[r.tranche]).isOperator(r.controller, msg.sender)) revert NotController();
+        if (receiver == address(0)) revert NoReceiver();
+        _drop(r.kind == 1 ? P.userDepReqs[r.tranche][r.controller] : P.userRedReqs[r.tranche][r.controller], requestId);
+        delete _s().reqOf[requestId];
+        if (r.kind == 1) {
+            P.refundOwed -= r.outAmt; // _recvRefund added the same amount; kept apart from payout funds, so no other claim can take it first
+            _cashOut(P, r.outAmt);
+            IERC20(_assetOf(P)).safeTransfer(receiver, r.outAmt);
+        } else {
+            IERC20(ITrancheVault(P.vaultOf[r.tranche]).share()).safeTransfer(receiver, r.outAmt);
+        }
+        emit RefundClaimed(requestId, pid, r.controller, receiver, r.kind, r.outAmt);
+    }
+
+    function _drop(bytes32[] storage list, bytes32 id) private {
+        for (uint256 i = 0; i < list.length; i++) if (list[i] == id) { list[i] = list[list.length - 1]; list.pop(); return; }
+    }
+
     /// @notice Claims fee shares held for msg.sender (curator or protocol). `to` must pass the share whitelist.
     function claimFeeShares(uint64 productId, uint8 tranche, address to) external nonReentrant returns (uint256 shares) {
         ManagerStorage.Product storage P = _deployed(productId);

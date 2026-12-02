@@ -113,4 +113,11 @@ abstract contract PalletSync is ValuationBase {
         return a;
     }
     function _shareOf(uint64 pid, uint64 chainId, uint8 t) internal view returns (bytes32) { return _predict32(chainId, pid, t, KIND_SHARE); }
+    /// @dev Product authority PDA of an SVM spoke ["auth", pid u64 BE]: the controller of a Solana seed request (`seed_tranche`).
+    function _svmAuth32(uint64 chainId, uint64 pid) internal view returns (bytes32 a) {
+        bytes[] memory seeds = new bytes[](2);
+        seeds[0] = bytes("auth");
+        seeds[1] = abi.encodePacked(pid);
+        (a, ) = ISvmPda(SVM_PDA_ADDRESS).derive_pda(_s().spokeChains[chainId].manager, seeds);
+    }
 }

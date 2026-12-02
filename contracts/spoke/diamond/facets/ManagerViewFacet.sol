@@ -25,12 +25,13 @@ contract ManagerViewFacet is ManagerBase {
         uint256 moveInCum;
         uint256 latestCollectSid;
         uint256 feeTank;
+        uint256 refundOwed;    // refunded deposits awaiting claimRefund; appended at the end, so decoders of the old 14 fields still read it
     }
 
     function product(uint64 productId) external view returns (ProductView memory v) {
         ManagerStorage.Product storage P = _s().products[productId];
         v = ProductView(P.status, P.trancheCount, P.paused, P.mcAdapter, P.minRequest, P.poolCash, P.owedAssets,
-            P.payoutReserve, P.depositHold, P.payoutAvail, P.moveOutCum, P.moveInCum, P.latestCollectSid, P.feeTank);
+            P.payoutReserve, P.depositHold, P.payoutAvail, P.moveOutCum, P.moveInCum, P.latestCollectSid, P.feeTank, P.refundOwed);
     }
 
     /// @return collected      COLLECT received for this round; respond() may be attempted (see respondGate for the gate)

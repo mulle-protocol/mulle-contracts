@@ -133,6 +133,7 @@ contract MsgFacet is ManagerBase {
         else if (tag == MsgCodec.ROUTE)               _recvRoute(P, p);
         else if (tag == MsgCodec.ALLOCATION_SYNC)     _recvAllocation(P, p);
         else if (tag == MsgCodec.WHITELIST_SYNC)      _recvWhitelist(p);
+        else if (tag == MsgCodec.REQUEST_REFUND)      _recvRefund(P, p);
         else revert UnknownTag(tag);
     }
 
@@ -272,6 +273,25 @@ contract MsgFacet is ManagerBase {
         MultichainAdapter(s.mcAdapter).syncAllocation(p.aux, Addr32.toEvm(p.addrs), wbps);
     }
 
+    /// @dev REQUEST_REFUND (17): a request the hub returned instead of approving it. For a deposit, the cash moves from
+    ///      depositHold to refundOwed and leaves the deposit total; both change in this tx, so the hub NAV (chain NAV
+    ///      minus unapproved deposits) is right in any report before or after. It is kept apart from the payout funds
+    ///      (payoutReserve, owedAssets): mixed in, a redeem claim could take the refund cash first and block
+    ///      claimRefund. For a redeem the escrowed shares stay with the Manager. Taken back with
+    ///      ClaimFacet.claimRefund. A request already handled is ignored (idempotent).
+    function _recvRefund(ManagerStorage.Product storage P, MsgCodec.CccpPayload memory p) internal {
+        SettleApplyLib.Req storage r = _s().reqOf[p.requestId];
+        if (uint64(uint256(p.requestId) >> 192) != p.productId || r.status != SettleApplyLib.PENDING) return;
+        uint256 a = r.inAmt;
+        (r.status, r.outAmt) = (SettleApplyLib.REFUNDABLE, a);
+        if (r.kind == 1) {
+            P.depositHold -= a;
+            P.depositCum -= a;
+            P.refundOwed += a;
+        }
+        emit RequestRefundable(p.requestId, p.productId, r.controller, r.kind, a);
+    }
+
     /// @dev WHITELIST_SYNC (9): out-of-order messages are discarded by nonce. Applied through the global hook, or the vault's
     ///      InvestorGate if there is no hook. If neither exists the message is dropped with WhitelistDropped (nonce unchanged).
     ///      Rejects vaults that belong to another product.
@@ -403,7 +423,8 @@ contract MsgFacet is ManagerBase {
         _creditPayout(pid, s, _bal(s) - before);
 
         nav = mc.chainNav() + s.poolCash;
-        nav = nav > s.owedAssets ? nav - s.owedAssets : 0;
+        uint256 owed = s.owedAssets + s.refundOwed; // approved redeems + refunded deposits: both are in poolCash but do not belong to the product
+        nav = nav > owed ? nav - owed : 0;
         MsgCodec.NavReport memory rep = MsgCodec.NavReport(nav, s.payoutAvail, s.moveOutCum, s.moveInCum, s.depositCum, mc.freeAssets(), new bytes32[](0), new uint256[](0));
         _partnerReport(pid, sid, rep);
         chunks = new bytes[](cc);

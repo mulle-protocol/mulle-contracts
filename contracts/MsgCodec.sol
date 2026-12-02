@@ -29,6 +29,7 @@ library MsgCodec {
     ///      drop duplicates and match re-sends; 0 = no sequence).
     uint8 internal constant ROUTE               = 13;
     uint8 internal constant PRODUCT_DEPLOYED    = 15; // Spoke->Hub: flag = tranche count, addrs = [vault..., share..., mcAdapter]
+    uint8 internal constant REQUEST_REFUND      = 17; // Hub->Spoke: returns a carried request instead of approving it (requestId, no body)
     uint8 internal constant BRIDGE              = 16; // Spoke->Hub->Spoke: carries product assets via CCCP (forwarded by the hub); flag = target bucket,
                                                       //   requestId = ref, aux = destination chainId (to hub) / source chainId (to spoke), amount = declared amount sent
 
@@ -250,6 +251,10 @@ library MsgCodec {
         internal pure returns (bytes memory)
     {
         return abi.encode(CccpPayload(WHITELIST_SYNC, productId, 0, 0, action, who, vaultAddress, 0, nonce, _noAddrs(), _noNums(), "", 0, 0));
+    }
+
+    function encodeRefund(uint64 productId, bytes32 requestId) internal pure returns (bytes memory) {
+        return abi.encode(CccpPayload(REQUEST_REFUND, productId, requestId, 0, 0, bytes32(0), bytes32(0), 0, 0, _noAddrs(), _noNums(), "", 0, 0));
     }
 
     function encodeSyncAllocation(uint64 productId, uint256 weightsVersion, bytes32[] memory adapters, uint16[] memory weightBps)
