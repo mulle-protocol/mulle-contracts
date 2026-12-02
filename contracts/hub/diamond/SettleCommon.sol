@@ -34,8 +34,9 @@ abstract contract SettleCommon is ValuationBase {
     /// @dev After a settle round: drop approved requests from pending and compact the deferred ones (REQ_CARRIED) to
     ///      the front in place, resetting them to REQ_OPEN; then promote the next-round queue up to per-chain capacity.
     ///      Deferred requests came from this round's pending (within capacity), so all of them stay. They are redeems
-    ///      and deposits not approved at a floor price (MIN_DEPOSIT_PX); their deposit total stays in
-    ///      pendingDepositAssets. No assets move here: the batched ROUTE at close (_planBatch) handles held deposits and
+    ///      and deposits not approved (depositOk: floor price, mint limit, rated tranche below target, or an unsent
+    ///      chunk of a force-closed FINALIZE); their deposit total stays in pendingDepositAssets. Carried requests keep
+    ///      carried = 1, so the owner can refund them (refundRequest). No assets move here: the batched ROUTE at close (_planBatch) handles held deposits and
     ///      redeem withdrawals together. Any entries left in the unused `carried` array are drained once.
     function _promoteNext(ValuationStorage.Product storage P) internal {
         uint256 n = P.pending.length;

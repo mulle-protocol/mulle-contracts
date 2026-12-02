@@ -41,6 +41,12 @@ abstract contract ManagerBase {
     ///      0 redeem (amount = escrowed shares).
     event RequestRefundable(bytes32 indexed requestId, uint64 indexed productId, address indexed controller, uint8 kind, uint256 amount);
     event RefundClaimed(bytes32 indexed requestId, uint64 indexed productId, address indexed controller, address receiver, uint8 kind, uint256 amount);
+    /// @dev A refunded deposit is paid `shortfall` less because the deposit hold was short: a sign that the books are
+    ///      off (the hold is a product total, so it does not mean this request caused it). The deposit total drops by
+    ///      the whole request, so the shortfall shows up as a hub NAV increase at the next settle (it goes to the
+    ///      existing holders if the missing cash is still somewhere in the product). The owner makes the controller
+    ///      whole separately.
+    event RefundShort(bytes32 indexed requestId, uint64 indexed productId, uint256 shortfall);
     /// @dev A claim collects all CLAIMABLE requests of a controller (ERC-7540 requestId 0). Emitted once per request,
     ///      before DepositReceived/RedeemReceived in the same tx. inAmt = requested amount (deposit assets or
     ///      redeem shares), outAmt = amount received (shares or assets).

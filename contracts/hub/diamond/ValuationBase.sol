@@ -118,8 +118,10 @@ abstract contract ValuationBase {
     event BatchRouted(uint64 indexed productId, uint256 indexed settlementId, uint64 indexed chainId, uint256 fromHold, uint256 pulled);
     /// @dev JR redeem that would push JR/SR below the minimum ratio; deferred to the next settle (shares stay locked).
     event RedeemHeldForCoverage(uint64 indexed productId, uint256 indexed settlementId, bytes32 indexed requestId, uint256 assets);
-    /// @dev Deposit not approved this settle because the tranche price is below MIN_DEPOSIT_PX or the minted amount
-    ///      exceeds uint64 (ValuationStorage.depositFits). The cash stays in the spoke's deposit hold.
+    /// @dev Deposit not approved this settle: the tranche price is below MIN_DEPOSIT_PX, the minted amount exceeds
+    ///      uint64 or a rated tranche is below its target (ValuationStorage.depositOk), or the deposit was in an unsent
+    ///      chunk of a force-closed FINALIZE (FinalizeFacet._carryUnsent). The cash stays in the spoke's deposit hold.
+    ///      A carried request can be refunded by the owner (ChainAdminFacet.refundRequest).
     event DepositCarried(uint64 indexed productId, uint256 indexed settlementId, bytes32 indexed requestId, uint64 chainId, uint256 assets);
     /// @dev Payout funding records (inOf, outOf, owes) reset to 0; the next finalization and close rebuild them from spoke reports.
     event ProvisionReset(uint64 indexed productId, address by);
@@ -364,10 +366,11 @@ abstract contract ValuationBase {
         }
     }
 
-    /// @dev Coverage basis (sum of rated NAV, JR NAV): settled or last price x units, plus queued deposits (deposits
-    ///      cannot be cancelled, so approval raises NAV by their amount). With `settled` (approval decisions in this
-    ///      settle) only this round's pending deposits count, excluding those that will not be approved
-    ///      (depositFits); otherwise next-round deposits are added from their running totals.
+    /// @dev Coverage basis (sum of rated NAV, JR NAV): settled or last price x units, plus queued deposits (approval
+    ///      raises NAV by their amount; a deposit refunded by the owner leaves the queue and is not added). With
+    ///      `settled` (approval decisions in this settle) only this round's pending deposits count, excluding those
+    ///      that will not be approved (depositOk: floor price, mint limit, rated tranche below target); otherwise
+    ///      next-round deposits are added from their running totals.
     function _coverage(ValuationStorage.Product storage P, bool settled) internal view returns (uint256 sen, uint256 jv) {
         uint8 jr = P.trancheCount - 1;
         for (uint8 t = 0; t <= jr; t++) {

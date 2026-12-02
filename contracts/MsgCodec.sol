@@ -46,7 +46,7 @@ library MsgCodec {
     struct CccpPayload {
         uint8   kind;          // kind constants above
         uint64  productId;     // always set: uint32 prefix | uint32 seq
-        bytes32 requestId;     // 1, 2: request id; 13, 16: tracking ref; 3, 4: collect attempt number
+        bytes32 requestId;     // 1, 2: request id; 17: request to return; 13, 16: tracking ref; 3, 4: collect attempt number
         uint256 settlementId;  // 3, 4, 5: round; 16: sender sequence (see encodeBridge)
         uint8   flag;          // 3: loss halt; 9: action; 11, 15: tranche count; 13: bridge type; 16: target bucket
         bytes32 account;       // 1, 2: investor; 9: subject; 11: product asset (0 = derived from bridge type). bytes32 address (Addr32)

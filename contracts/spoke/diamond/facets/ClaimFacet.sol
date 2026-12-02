@@ -41,6 +41,9 @@ contract ClaimFacet is ManagerBase {
     /// @notice Takes back a request the hub returned: assets for a deposit, the escrowed shares for a redeem. As with
     ///         claimRedeem, the controller (or an operator it approved on the vault) chooses the receiver: shares must
     ///         pass the whitelist hook, so a controller outside the whitelist cannot receive them directly.
+    ///         Refunded requests do not appear in the ERC-7540 views (pendingDepositRequest, claimable*), and the vault
+    ///         does not forward this function: a contract controller that only uses the vault interface must call this
+    ///         Manager's claimRefund directly (find the request through the RequestRefundable event).
     function claimRefund(bytes32 requestId, address receiver) external nonReentrant {
         SettleApplyLib.Req memory r = _s().reqOf[requestId];
         if (r.status != SettleApplyLib.REFUNDABLE) revert NothingClaimable();

@@ -275,21 +275,32 @@ contract MsgFacet is ManagerBase {
 
     /// @dev REQUEST_REFUND (17): a request the hub returned instead of approving it. For a deposit, the cash moves from
     ///      depositHold to refundOwed and leaves the deposit total; both change in this tx, so the hub NAV (chain NAV
-    ///      minus unapproved deposits) is right in any report before or after. It is kept apart from the payout funds
+    ///      minus unapproved deposits) is right in any report before or after (except when the hold was short: the
+    ///      hub NAV then rises by the shortfall, see RefundShort). It is kept apart from the payout funds
     ///      (payoutReserve, owedAssets): mixed in, a redeem claim could take the refund cash first and block
     ///      claimRefund. For a redeem the escrowed shares stay with the Manager. Taken back with
     ///      ClaimFacet.claimRefund. A request already handled is ignored (idempotent).
+    ///      Only what the hold actually has is moved (as in _takeFrom and skipRoute): if this message reverted, the hub
+    ///      has already dropped the request and a resend (retryRefund) or redelivery would revert the same way, leaving
+    ///      the request PENDING on the spoke forever. The hub routes only approved deposits out of the hold, so with
+    ///      correct books it is never short; if it is, what is held is returned (outAmt) and RefundShort records the
+    ///      rest (the owner makes it good separately).
     function _recvRefund(ManagerStorage.Product storage P, MsgCodec.CccpPayload memory p) internal {
         SettleApplyLib.Req storage r = _s().reqOf[p.requestId];
         if (uint64(uint256(p.requestId) >> 192) != p.productId || r.status != SettleApplyLib.PENDING) return;
         uint256 a = r.inAmt;
         (r.status, r.outAmt) = (SettleApplyLib.REFUNDABLE, a);
         if (r.kind == 1) {
-            P.depositHold -= a;
-            P.depositCum -= a;
-            P.refundOwed += a;
+            uint256 h = a < P.depositHold ? a : P.depositHold;
+            P.depositHold -= h;
+            P.depositCum -= a < P.depositCum ? a : P.depositCum;
+            P.refundOwed += h;
+            if (h < a) {
+                r.outAmt = h;
+                emit RefundShort(p.requestId, p.productId, a - h);
+            }
         }
-        emit RequestRefundable(p.requestId, p.productId, r.controller, r.kind, a);
+        emit RequestRefundable(p.requestId, p.productId, r.controller, r.kind, r.outAmt);
     }
 
     /// @dev WHITELIST_SYNC (9): out-of-order messages are discarded by nonce. Applied through the global hook, or the vault's
