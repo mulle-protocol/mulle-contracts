@@ -22,6 +22,7 @@ library PackedCodec {
     uint8 internal constant PRODUCT_CONFIG      = 11;
     uint8 internal constant ROUTE               = 13;
     uint8 internal constant PRODUCT_DEPLOYED    = 15;
+    uint8 internal constant REQUEST_REFUND      = 17; // Hub->Spoke: requestId = the request to return, no body
 
     uint8 internal constant CODEC_VERSION = 1;
     uint256 internal constant HEADER_LEN = 1 + 1 + 8 + 32 + 8 + 1 + 2 + 2; // 55
@@ -149,6 +150,8 @@ library PackedCodec {
             out = bytes.concat(out, bytes1(_u8(p.aux)), bytes8(_u64(p.amount)), _encLegs(p.nums));
         } else if (k == PRODUCT_DEPLOYED) {
             out = bytes.concat(out, _encProductDeployed(p));
+        } else if (k == REQUEST_REFUND) {
+            // header only (requestId)
         } else {
             revert UnknownKind(k);
         }
@@ -389,6 +392,8 @@ library PackedCodec {
             }
         } else if (k == PRODUCT_DEPLOYED) {
             _decProductDeployed(c, p);
+        } else if (k == REQUEST_REFUND) {
+            // header only (requestId)
         } else {
             revert UnknownKind(k);
         }

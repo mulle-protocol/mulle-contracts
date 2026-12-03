@@ -61,7 +61,7 @@ contract RequestOpsFacet is ValuationBase {
         uint8 tranche = _trancheOf(P, srcChain, pl.vault);
         sidFor = P.settlementId + 1;
         _s().investments.record_investment_request(pl.productId, pl.requestId, sidFor, srcChain, pl.vault, pl.account, pl.amount, orderType);
-        ValuationStorage.PendingReq memory r = ValuationStorage.PendingReq(pl.requestId, srcChain, tranche, pl.account, pl.amount, orderType, ValuationStorage.REQ_OPEN);
+        ValuationStorage.PendingReq memory r = ValuationStorage.PendingReq(pl.requestId, srcChain, tranche, pl.account, pl.amount, orderType, ValuationStorage.REQ_OPEN, 0);
         toNext = _toNextRound(P, srcChain);
         if (toNext) P.pendingNext.push(r);
         else P.pending.push(r);

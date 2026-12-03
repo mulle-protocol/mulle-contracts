@@ -6,6 +6,7 @@ import { Addr32 } from "../../../libraries/Addr32.sol";
 import { ValuationStorage } from "../ValuationStorage.sol";
 import { PalletSync } from "../PalletSync.sol";
 import { RedeemLib } from "../../../libraries/RedeemLib.sol";
+import { MsgCodec } from "../../../MsgCodec.sol";
 
 /// @title  ChainAdminFacet
 /// @notice Owner-only: adds a spoke chain to an existing product, and configures routed (BRIDGE_ROUTED) transfers.
@@ -28,6 +29,9 @@ contract ChainAdminFacet is PalletSync {
     event ProductChainAdded(uint64 indexed productId, uint64 indexed chainId, bool vaults);
     event ProductChainCancelled(uint64 indexed productId, uint64 indexed chainId);
     event RoutedMinSet(uint64 indexed chainId, uint256 minAmount);
+    event RequestRefunded(uint64 indexed productId, bytes32 indexed requestId, uint64 indexed chainId, uint8 orderType, uint256 amount);
+    event RefundResent(uint64 indexed productId, bytes32 indexed requestId, uint64 indexed chainId);
+    error NotRefundable(bytes32 requestId);
 
     /// @notice Per-chain minimum for BRIDGE_ROUTED transfers; should equal the spoke BridgeFacet route minAmount.
     ///         The hub does not instruct payout fund transfers below the largest value among the product's chains
@@ -181,5 +185,52 @@ contract ChainAdminFacet is PalletSync {
         if (hadAdapters) ts.set_multichain_adapters(pid, _palletAdapters(pid));
         for (uint256 t = 0; t < tr.length; t++) ts.set_tranche(pid, ACTION_REMOVE, tr[t]);
         emit ProductChainCancelled(pid, chainId);
+    }
+
+    /// @notice Returns a request that a settle has carried at least once instead of approving it (owner, only between
+    ///         rounds). For carries with no automatic way out, such as deposits into a tranche below its target
+    ///         (depositOk) or JR redeems held for coverage, the operator decides and clears them.
+    ///         Hub: removes the request from the queue keeping per-chain FIFO order, and lowers the unapproved deposit
+    ///         total or the open redeem count. It sends REQUEST_REFUND to that chain's spoke, which moves the deposit
+    ///         cash or the escrowed shares to what the controller can take back (ClaimFacet.claimRefund).
+    ///         The pallet's request record is closed in the same tx (record_investment_refund, callable only by that
+    ///         product's Valuation). If the pallet has no pending record of the request, or before the runtime
+    ///         upgrade, the pallet reverts and the whole refund is undone (every queued request was recorded in the
+    ///         pallet when it arrived).
+    function refundRequest(uint64 pid, bytes32 requestId) external onlyOwner nonReentrant {
+        ValuationStorage.Product storage P = _p(pid);
+        if (P.phase != ValuationStorage.PHASE_IDLE) revert WrongPhase(P.phase, ValuationStorage.PHASE_IDLE);
+        ValuationStorage.PendingReq[] storage q = P.pending;
+        uint256 n = q.length;
+        uint256 i;
+        while (i < n && q[i].requestId != requestId) i++;
+        if (i == n || q[i].carried == 0) revert NotRefundable(requestId);
+        ValuationStorage.PendingReq memory r = q[i];
+        ValuationStorage.SpokeChain storage sc = _s().spokeChains[r.srcChain];
+        // seed: returning it would remove the vault's non-redeemable units. A seed's controller is the spoke Manager on EVM, the product authority PDA on SVM
+        bytes32 seed = sc.vm == ValuationStorage.VM_SVM ? _svmAuth32(r.srcChain, pid) : sc.manager;
+        if (r.controller == seed) revert NotRefundable(requestId);
+        for (; i + 1 < n; i++) q[i] = q[i + 1];
+        q.pop();
+        if (r.orderType == 1) {
+            P.pendingDepositAssets -= r.amount;
+        } else {
+            if (P.openRedeems > 0) P.openRedeems--; // redeems queued before the counter existed were not counted (same as FinalizeFacet)
+            delete P.redeemQueuedAt[requestId];
+            delete P.heldOf[requestId];
+        }
+        P.refundedTo[requestId] = r.srcChain;
+        _s().investments.record_investment_refund(pid, requestId);
+        _sendTo(pid, r.srcChain, 0, MsgCodec.encodeRefund(pid, requestId));
+        emit RequestRefunded(pid, requestId, r.srcChain, r.orderType, r.amount);
+    }
+
+    /// @notice Re-sends a refund message whose delivery was lost. The hub already removed the request, so it only
+    ///         sends the same message again; the spoke applies it only while the request is PENDING (idempotent).
+    function retryRefund(uint64 pid, bytes32 requestId) external onlyOwner nonReentrant {
+        uint64 c = _p(pid).refundedTo[requestId];
+        if (c == 0) revert NotRefundable(requestId);
+        _sendTo(pid, c, 0, MsgCodec.encodeRefund(pid, requestId));
+        emit RefundResent(pid, requestId, c);
     }
 }

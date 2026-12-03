@@ -149,6 +149,7 @@ interface InvestmentsV2 {
         uint256 pending_deposit_assets,
         uint256 product_nav
     );
+    event InvestmentRefunded(uint64 product_id, bytes32 request_id);
 
     /**
      * @notice Record a pending deposit or redeem request as it arrives at the Valuation
@@ -251,6 +252,19 @@ interface InvestmentsV2 {
     ) external;
 
     /**
+     * @notice Record that a pending request was refunded to its investor instead of approved.
+     * @dev Valuation only. The request leaves get_pending_requests and get_request returns
+     *      status 2 for it. Reverts with RequestNotFound if `request_id` is not pending (unknown,
+     *      approved or already refunded). Emits InvestmentRefunded.
+     * @param product_id The product the request belongs to
+     * @param request_id The pending request being refunded
+     */
+    function record_investment_refund(
+        uint64 product_id,
+        bytes32 request_id
+    ) external;
+
+    /**
      * @notice A product's current settlement_id — the value most recently passed to
      *         record_settlement.
      * @dev Valuation assigns settlement IDs, starting at 1. Zero means the product has never
@@ -277,7 +291,7 @@ interface InvestmentsV2 {
     ) external view returns (bytes32[] memory request_ids);
 
     /**
-     * @notice A single request's current state, pending or approved.
+     * @notice A single request's current state: pending, approved or refunded.
      * @dev Reverts if no request exists for `request_id`.
      * @param product_id The product the request belongs to
      * @param request_id The request to look up
@@ -285,9 +299,10 @@ interface InvestmentsV2 {
      * @return vault_chain_id     Chain ID of the tranche vault this request targets
      * @return vault              Vault address on that chain, as bytes32 (EVM addresses left-padded)
      * @return amount             Full requested amount (before allocation)
-     * @return settlement_id      The request-time cycle while pending, the approval-time cycle once approved
+     * @return settlement_id      The request-time cycle while pending or once refunded, the approval-time
+     *                            cycle once approved
      * @return order_type         0 = redeem, 1 = deposit
-     * @return status             0 = pending, 1 = approved
+     * @return status             0 = pending, 1 = approved, 2 = refunded
      */
     function get_request(
         uint64 product_id,

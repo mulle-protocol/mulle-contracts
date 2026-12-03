@@ -52,7 +52,9 @@ library ValuationStorage {
     ///      REQ_APPROVED approved this round (included in FINALIZE), REQ_CARRIED deferred to the next settle.
     ///      It shares a slot with orderType (still 5 slots), and is written in place instead of copying the request
     ///      (a copy costs about 104k gas per request).
-    struct PendingReq { bytes32 requestId; uint64 srcChain; uint8 tranche; bytes32 controller; uint256 amount; uint8 orderType; uint8 state; }
+    /// @dev `carried` = 1 once a settle has carried the request at least once; such a request can be refunded by the
+    ///      owner (ChainAdminFacet.refundRequest). It shares the slot with `state` (size unchanged).
+    struct PendingReq { bytes32 requestId; uint64 srcChain; uint8 tranche; bytes32 controller; uint256 amount; uint8 orderType; uint8 state; uint8 carried; }
     uint8 internal constant REQ_OPEN = 0;
     uint8 internal constant REQ_APPROVED = 1;
     uint8 internal constant REQ_CARRIED = 2;
@@ -66,6 +68,16 @@ library ValuationStorage {
     ///      only triggers near the minimum price with very large deposits.
     function depositFits(uint256 amount, uint256 px) internal pure returns (bool) {
         return px >= MIN_DEPOSIT_PX && amount * 1e18 / px <= type(uint64).max;
+    }
+    /// @dev Whether this settle approves the deposit: depositFits, and, for a rated tranche, the tranche meets its
+    ///      target (otherwise every tranche below it has absorbed losses). Approving then would mint many shares at a
+    ///      low price while the target grows only by the amount paid in, so new deposits would share in the existing
+    ///      holders' recovery. The two +2 terms allow for price rounding: the recomputation after the rated fee mint
+    ///      (_feeOn) can lower nav to units/1e18 + 1 wei, and a healthy tranche must not be carried (units > 1e18
+    ///      included). The most a shortfall can be missed by is about 2*units/1e18 + 2 wei.
+    function depositOk(Tranche storage tr, bool rated, uint256 amount) internal view returns (bool) {
+        if (!depositFits(amount, tr.settlePrice)) return false;
+        return !rated || tr.units == 0 || (tr.settlePrice + 2) * tr.units / 1e18 + 2 >= tr.target;
     }
     /// @dev Report validity window. After this long since collection started, the round's reports are not used to
     ///      set prices (neither automatically nor via acceptNav). Collection start is no later than the spoke
@@ -236,6 +248,7 @@ library ValuationStorage {
         uint64  pendingChain;             // chain added by addProductChain awaiting the spoke's deployment reply (value stays after the reply; check chainLive). Target of cancelProductChain
         bool    feeRecipientLocked;       // owner locked feeRecipient/feeRecipient32, so with a fee splitter the curator cannot redirect fees around partner and protocol shares
         mapping(uint64 => bytes32) assetOf; // chain => asset chosen at product creation (0 = default: the chain's CCCP token for CCCP bridge, else the base asset)
+        mapping(bytes32 => uint64) refundedTo; // request refunded by the owner => its chain (ChainAdminFacet.retryRefund re-sends it); appended at the end
     }
 
     /// @dev Amount withdrawn from chain `from`'s adapters for chain `to`'s redeems and not yet transferred to `to`.

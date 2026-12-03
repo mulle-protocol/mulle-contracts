@@ -133,6 +133,7 @@ contract MsgFacet is ManagerBase {
         else if (tag == MsgCodec.ROUTE)               _recvRoute(P, p);
         else if (tag == MsgCodec.ALLOCATION_SYNC)     _recvAllocation(P, p);
         else if (tag == MsgCodec.WHITELIST_SYNC)      _recvWhitelist(p);
+        else if (tag == MsgCodec.REQUEST_REFUND)      _recvRefund(P, p);
         else revert UnknownTag(tag);
     }
 
@@ -231,7 +232,7 @@ contract MsgFacet is ManagerBase {
                 _creditPayout(p.productId, s, _bal(s) - before);
                 continue;
             }
-            uint256 amt = _takeFrom(s, from, legs[i + 1]);
+            uint256 amt = _takeFrom(p.productId, s, from, legs[i + 1]);
             if (amt == 0) continue;
             _cashOut(s, amt);
             if (chain == _s().localChainId) _land(p.productId, s, to, p.requestId, amt);
@@ -247,7 +248,7 @@ contract MsgFacet is ManagerBase {
         uint256 pay = uint8(legs[i + 2]) == MsgCodec.BUCKET_PAYOUT ? amt : 0;
         for (uint256 j = i + 3; j + 2 < legs.length; j += 3) {
             if (legs[j] != legs[i] || legs[j + 1] == 0) continue;
-            uint256 a = _takeFrom(s, uint8(p.aux), legs[j + 1]);
+            uint256 a = _takeFrom(p.productId, s, uint8(p.aux), legs[j + 1]);
             legs[j + 1] = 0;
             if (a == 0) continue;
             _cashOut(s, a);
@@ -258,11 +259,13 @@ contract MsgFacet is ManagerBase {
         else _move(p.productId, s, uint64(legs[i]), total, MsgCodec.BUCKET_ADAPTER, p.requestId, p.flag, pay);
     }
 
-    /// @dev Takes at most the bucket balance (defensive; the hub only orders amounts within reported balances).
-    function _takeFrom(ManagerStorage.Product storage s, uint8 from, uint256 want) internal returns (uint256 amt) {
+    /// @dev Takes at most the bucket balance (defensive; the hub only orders amounts within reported balances). A short
+    ///      bucket is reported with RouteShort (a sign that the books are off).
+    function _takeFrom(uint64 pid, ManagerStorage.Product storage s, uint8 from, uint256 want) internal returns (uint256 amt) {
         if (from == MsgCodec.BUCKET_HOLD) { amt = want < s.depositHold ? want : s.depositHold; s.depositHold -= amt; }
         else if (from == MsgCodec.BUCKET_PAYOUT) { amt = want < s.payoutAvail ? want : s.payoutAvail; s.payoutAvail -= amt; }
         else revert BadRoute(from, 0);
+        if (amt < want) emit RouteShort(pid, from, want, amt);
     }
 
     /// @dev ALLOCATION_SYNC (10): syncs this chain's yield adapter allocation (aux = weightsVersion).
@@ -270,6 +273,37 @@ contract MsgFacet is ManagerBase {
         uint16[] memory wbps = new uint16[](p.nums.length);
         for (uint256 i = 0; i < p.nums.length; i++) wbps[i] = uint16(p.nums[i]);
         MultichainAdapter(s.mcAdapter).syncAllocation(p.aux, Addr32.toEvm(p.addrs), wbps);
+    }
+
+    /// @dev REQUEST_REFUND (17): a request the hub returned instead of approving it. For a deposit, the cash moves from
+    ///      depositHold to refundOwed and leaves the deposit total; both change in this tx, so the hub NAV (chain NAV
+    ///      minus unapproved deposits) is right in any report before or after (except when the hold was short: the
+    ///      hub NAV then rises by the shortfall, see RefundShort). It is kept apart from the payout funds
+    ///      (payoutReserve, owedAssets): mixed in, a redeem claim could take the refund cash first and block
+    ///      claimRefund. For a redeem the escrowed shares stay with the Manager. Taken back with
+    ///      ClaimFacet.claimRefund. A request already handled is ignored (idempotent).
+    ///      Only what the hold actually has is moved (as in _takeFrom and skipRoute): if this message reverted, the hub
+    ///      has already dropped the request and a resend (retryRefund) or redelivery would revert the same way, leaving
+    ///      the request PENDING on the spoke forever. The hub routes only approved deposits out of the hold, so with
+    ///      correct books it is never short; if it is, what is held is returned (outAmt) and RefundShort records the
+    ///      rest (the owner makes it good separately).
+    ///      A deposit total smaller than the request (it is a running total, so not with correct books) is also clamped
+    ///      to zero and reported in RefundShort.
+    function _recvRefund(ManagerStorage.Product storage P, MsgCodec.CccpPayload memory p) internal {
+        SettleApplyLib.Req storage r = _s().reqOf[p.requestId];
+        if (uint64(uint256(p.requestId) >> 192) != p.productId || r.status != SettleApplyLib.PENDING) return;
+        uint256 a = r.inAmt;
+        (r.status, r.outAmt) = (SettleApplyLib.REFUNDABLE, a);
+        if (r.kind == 1) {
+            uint256 h = a < P.depositHold ? a : P.depositHold;
+            uint256 c = a < P.depositCum ? a : P.depositCum;
+            P.depositHold -= h;
+            P.depositCum -= c;
+            P.refundOwed += h;
+            r.outAmt = h;
+            if (h < a || c < a) emit RefundShort(p.requestId, p.productId, a - h, a - c);
+        }
+        emit RequestRefundable(p.requestId, p.productId, r.controller, r.kind, r.outAmt);
     }
 
     /// @dev WHITELIST_SYNC (9): out-of-order messages are discarded by nonce. Applied through the global hook, or the vault's
@@ -403,7 +437,8 @@ contract MsgFacet is ManagerBase {
         _creditPayout(pid, s, _bal(s) - before);
 
         nav = mc.chainNav() + s.poolCash;
-        nav = nav > s.owedAssets ? nav - s.owedAssets : 0;
+        uint256 owed = s.owedAssets + s.refundOwed; // approved redeems + refunded deposits: both are in poolCash but do not belong to the product
+        nav = nav > owed ? nav - owed : 0;
         MsgCodec.NavReport memory rep = MsgCodec.NavReport(nav, s.payoutAvail, s.moveOutCum, s.moveInCum, s.depositCum, mc.freeAssets(), new bytes32[](0), new uint256[](0));
         _partnerReport(pid, sid, rep);
         chunks = new bytes[](cc);

@@ -36,6 +36,10 @@ interface IInvestmentsV2 {
         uint64 vault_chain_id, bytes32 vault_address, bytes32 investor_address,
         uint256 amount, uint8 order_type
     ) external;
+    /// @dev Closes a request returned instead of approved (pending -> refunded, get_request status 2); selector 0x95461b78.
+    ///      Callable only by the product's Valuation. Reverts with RequestNotFound for an unknown, approved or already
+    ///      refunded id.
+    function record_investment_refund(uint64 product_id, bytes32 request_id) external;
     function record_investment_approval(
         uint64 product_id, bytes32 request_id, uint256 settlement_id,
         Allocation[] calldata allocations, uint256 receivable_amount

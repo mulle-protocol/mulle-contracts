@@ -29,6 +29,7 @@ library MsgCodec {
     ///      drop duplicates and match re-sends; 0 = no sequence).
     uint8 internal constant ROUTE               = 13;
     uint8 internal constant PRODUCT_DEPLOYED    = 15; // Spoke->Hub: flag = tranche count, addrs = [vault..., share..., mcAdapter]
+    uint8 internal constant REQUEST_REFUND      = 17; // Hub->Spoke: returns a carried request instead of approving it (requestId, no body)
     uint8 internal constant BRIDGE              = 16; // Spoke->Hub->Spoke: carries product assets via CCCP (forwarded by the hub); flag = target bucket,
                                                       //   requestId = ref, aux = destination chainId (to hub) / source chainId (to spoke), amount = declared amount sent
 
@@ -45,7 +46,7 @@ library MsgCodec {
     struct CccpPayload {
         uint8   kind;          // kind constants above
         uint64  productId;     // always set: uint32 prefix | uint32 seq
-        bytes32 requestId;     // 1, 2: request id; 13, 16: tracking ref; 3, 4: collect attempt number
+        bytes32 requestId;     // 1, 2: request id; 17: request to return; 13, 16: tracking ref; 3, 4: collect attempt number
         uint256 settlementId;  // 3, 4, 5: round; 16: sender sequence (see encodeBridge)
         uint8   flag;          // 3: loss halt; 9: action; 11, 15: tranche count; 13: bridge type; 16: target bucket
         bytes32 account;       // 1, 2: investor; 9: subject; 11: product asset (0 = derived from bridge type). bytes32 address (Addr32)
@@ -250,6 +251,10 @@ library MsgCodec {
         internal pure returns (bytes memory)
     {
         return abi.encode(CccpPayload(WHITELIST_SYNC, productId, 0, 0, action, who, vaultAddress, 0, nonce, _noAddrs(), _noNums(), "", 0, 0));
+    }
+
+    function encodeRefund(uint64 productId, bytes32 requestId) internal pure returns (bytes memory) {
+        return abi.encode(CccpPayload(REQUEST_REFUND, productId, requestId, 0, 0, bytes32(0), bytes32(0), 0, 0, _noAddrs(), _noNums(), "", 0, 0));
     }
 
     function encodeSyncAllocation(uint64 productId, uint256 weightsVersion, bytes32[] memory adapters, uint16[] memory weightBps)

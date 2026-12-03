@@ -37,6 +37,22 @@ abstract contract ManagerBase {
     event RedeemRequested(bytes32 indexed requestId, uint64 chainId, address indexed vault, address indexed controller, uint256 shares);
     event DepositReceived(uint64 indexed productId, uint64 chainId, address indexed vault, address indexed controller, address receiver, uint256 shares);
     event RedeemReceived(uint64 indexed productId, uint64 chainId, address indexed vault, address indexed controller, address receiver, uint256 assets);
+    /// @dev A request the hub returned instead of approving it (REQUEST_REFUND). amount = what can be taken back: assets
+    ///      for a kind 1 deposit (less than requested if the hold was short, see RefundShort), escrowed shares for a
+    ///      kind 0 redeem.
+    event RequestRefundable(bytes32 indexed requestId, uint64 indexed productId, address indexed controller, uint8 kind, uint256 amount);
+    event RefundClaimed(bytes32 indexed requestId, uint64 indexed productId, address indexed controller, address receiver, uint8 kind, uint256 amount);
+    /// @dev A refunded deposit is paid `shortfall` less because the deposit hold was short: a sign that the books are
+    ///      off (the hold is a product total, so it does not mean this request caused it). The deposit total drops by
+    ///      the whole request, so the shortfall shows up as a hub NAV increase at the next settle (it goes to the
+    ///      existing holders if the missing cash is still somewhere in the product). The owner makes the controller
+    ///      whole separately; after the claim, the unpaid amount is recorded only in this log.
+    ///      depositShort = the amount by which the deposit total had to be clamped to zero (0 with correct books); the
+    ///      hub's unapproved deposit figure is off by the same amount.
+    event RefundShort(bytes32 indexed requestId, uint64 indexed productId, uint256 shortfall, uint256 depositShort);
+    /// @dev A ROUTE asked for `wanted` from a bucket (`from`: deposit hold or payout funds) that held less, so only
+    ///      `taken` moved: a sign that the books are off.
+    event RouteShort(uint64 indexed productId, uint8 from, uint256 wanted, uint256 taken);
     /// @dev A claim collects all CLAIMABLE requests of a controller (ERC-7540 requestId 0). Emitted once per request,
     ///      before DepositReceived/RedeemReceived in the same tx. inAmt = requested amount (deposit assets or
     ///      redeem shares), outAmt = amount received (shares or assets).
@@ -136,6 +152,7 @@ abstract contract ManagerBase {
     error DepositsHalted();
     error SeniorCapReached(uint256 cap);
     error NotSettled();
+    error NotController();
     error NothingClaimable();
     error SweepExceedsDust();
     error FeeTankNotEmpty();

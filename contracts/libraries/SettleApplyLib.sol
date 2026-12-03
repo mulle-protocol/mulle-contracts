@@ -10,6 +10,7 @@ library SettleApplyLib {
 
     uint8 internal constant PENDING = 1;
     uint8 internal constant CLAIMABLE = 2;
+    uint8 internal constant REFUNDABLE = 3; // returned by the hub instead of approved; outAmt = the amount to return (less than inAmt for a deposit if the hold was short) (ClaimFacet.claimRefund)
 
     /// @dev SettleApplied (with chunk fields) is emitted by MsgFacet; this returns only counts and applied requestIds.
     ///      The share price cache is updated by the caller (MsgFacet) based on round order, so a late older chunk cannot overwrite it.

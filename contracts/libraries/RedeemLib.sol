@@ -30,8 +30,9 @@ library RedeemLib {
 
     /// @notice Decides pending requests for this settle round. sen / jv = SR total / JR NAV at the finalized prices
     ///         (computed by the caller via _coverage).
-    ///         Deposits: approved, unless the tranche price is below MIN_DEPOSIT_PX (wiped out) or the minted amount would
-    ///         exceed uint64; those are carried to the next settle (ValuationStorage.depositFits).
+    ///         Deposits: approved, unless the tranche price is below MIN_DEPOSIT_PX (wiped out), the minted amount would
+    ///         exceed uint64, or a rated tranche is below its target; those are carried to the next settle
+    ///         (ValuationStorage.depositOk).
     ///         Redeems: per chain, approved in queue order from that chain's funds; once one does not fit, all later
     ///         redeems on that chain are carried over too.
     ///         First, funds that arrived on behalf of another chain are forwarded to it (_passOn); at the end, payouts are
@@ -44,7 +45,7 @@ library RedeemLib {
         for (uint256 k = 0; k < P.pending.length; k++) {
             ValuationStorage.PendingReq storage q = P.pending[k];
             if (q.orderType == 1) {
-                if (!ValuationStorage.depositFits(q.amount, P.tr[q.tranche].settlePrice)) {
+                if (!ValuationStorage.depositOk(P.tr[q.tranche], q.tranche < jr, q.amount)) {
                     q.state = ValuationStorage.REQ_CARRIED;
                     emit DepositCarried(pid, P.settlementId, q.requestId, q.srcChain, q.amount);
                 } else {
