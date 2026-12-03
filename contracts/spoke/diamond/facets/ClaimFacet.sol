@@ -56,8 +56,10 @@ contract ClaimFacet is ManagerBase {
         delete _s().reqOf[requestId];
         if (r.kind == 1) {
             P.refundOwed -= r.outAmt; // _recvRefund added the same amount; kept apart from payout funds, so no other claim can take it first
-            _cashOut(P, r.outAmt);
-            IERC20(_assetOf(P)).safeTransfer(receiver, r.outAmt);
+            if (r.outAmt != 0) { // a refund the empty hold could not pay; the request still closes on a token that rejects zero transfers
+                _cashOut(P, r.outAmt);
+                IERC20(_assetOf(P)).safeTransfer(receiver, r.outAmt);
+            }
         } else {
             IERC20(ITrancheVault(P.vaultOf[r.tranche]).share()).safeTransfer(receiver, r.outAmt);
         }

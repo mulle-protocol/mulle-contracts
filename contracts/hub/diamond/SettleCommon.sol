@@ -36,7 +36,8 @@ abstract contract SettleCommon is ValuationBase {
     ///      Deferred requests came from this round's pending (within capacity), so all of them stay. They are redeems
     ///      and deposits not approved (depositOk: floor price, mint limit, rated tranche below target, or an unsent
     ///      chunk of a force-closed FINALIZE); their deposit total stays in pendingDepositAssets. Carried requests keep
-    ///      carried = 1, so the owner can refund them (refundRequest). No assets move here: the batched ROUTE at close (_planBatch) handles held deposits and
+    ///      carried = 1, so the owner can refund them (refundRequest); requests absorbed from the old `carried` array
+    ///      have no carried mark and cannot be refunded until carried once more (NotRefundable). No assets move here: the batched ROUTE at close (_planBatch) handles held deposits and
     ///      redeem withdrawals together. Any entries left in the unused `carried` array are drained once.
     function _promoteNext(ValuationStorage.Product storage P) internal {
         uint256 n = P.pending.length;

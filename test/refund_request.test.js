@@ -127,7 +127,7 @@ describe("owner refund of carried requests", () => {
         const v = BigInt(await ethers.provider.getStorage(addr, base + o));
         if (v !== want) continue;
         await helpers.setStorageAt(addr, base + o, value);
-        if ((await f.product()).depositHold === value) return;
+        if ((await f.product()).depositHold === value) return base;
         await helpers.setStorageAt(addr, base + o, v);
       }
     }
@@ -144,6 +144,7 @@ describe("owner refund of carried requests", () => {
     const short = await f.mgr.queryFilter(f.mgr.filters.RefundShort(id), from);
     expect(short.length).to.equal(1);
     expect(short[0].args.shortfall).to.equal(100n);
+    expect(short[0].args.depositShort).to.equal(0n);
     const refundable = await f.mgr.queryFilter(f.mgr.filters.RequestRefundable(id), from);
     expect(refundable[0].args.amount).to.equal(200n);
     const mid = await f.product();
@@ -153,6 +154,48 @@ describe("owner refund of carried requests", () => {
     await f.mgr.connect(f.u2).claimRefund(id, f.u2.address);
     expect(await f.asset.balanceOf(f.u2.address)).to.equal(bal + 200n);
     expect((await f.product()).refundOwed).to.equal(before.refundOwed);
+
+    // The deposit total drops by the whole request (300) and 100 stays in product cash -> hub NAV rises by 100 at the next settle
+    // (with the same adapter NAV a full refund gives 1502, see "refunds a carried deposit")
+    await settle(3, 1502n);
+    const nav = (await f.val.lastPriceOf(PID, 0)) * (await f.val.unitsOf(PID, 0)) / ethers.WeiPerEther
+      + (await f.val.lastPriceOf(PID, 1)) * (await f.val.unitsOf(PID, 1)) / ethers.WeiPerEther;
+    expect(nav).to.be.closeTo(1602n, 2n);
+  });
+
+  it("closes a refund the empty deposit hold cannot pay without a zero transfer", async () => {
+    const id = await carriedJrDeposit();
+    await setDepositHold(0n);
+    await f.val.refundRequest(PID, id);
+    const from = await ethers.provider.getBlockNumber();
+    await f.pump();
+    expect((await f.mgr.queryFilter(f.mgr.filters.RefundShort(id), from))[0].args.shortfall).to.equal(300n);
+    expect((await f.mgr.queryFilter(f.mgr.filters.RequestRefundable(id), from))[0].args.amount).to.equal(0n);
+    const bal = await f.asset.balanceOf(f.u2.address);
+    await expect(f.mgr.connect(f.u2).claimRefund(id, f.u2.address)).to.emit(f.mgr, "RefundClaimed")
+      .and.not.to.emit(f.asset, "Transfer");
+    expect(await f.asset.balanceOf(f.u2.address)).to.equal(bal);
+    await expect(f.mgr.connect(f.u2).claimRefund(id, f.u2.address)).to.be.revertedWithCustomError(f.mgr, "NothingClaimable");
+  });
+
+  it("reports a ROUTE that finds the deposit hold short (RouteShort)", async () => {
+    await f.dep(f.vSR, f.u1, 1000n);
+    await f.dep(f.vJR, f.u2, 500n);
+    await f.pump();
+    await f.val.trySettle(PID);
+    await f.pump();
+    await f.adapter.setNav(0n);
+    await f.mgr.respond(PID, 1);
+    await f.pump();
+    await f.val.continueFinalize(PID, 50); // the close ROUTE (sending approved deposits out of the hold) is now queued
+    const hold = (await f.product()).depositHold;
+    await setDepositHold(hold - 100n);
+    const from = await ethers.provider.getBlockNumber();
+    await f.pump();
+    const ev = await f.mgr.queryFilter(f.mgr.filters.RouteShort(PID), from);
+    expect(ev.length).to.equal(1);
+    expect(ev[0].args.taken).to.equal(hold - 100n);
+    expect(ev[0].args.wanted - ev[0].args.taken).to.equal(100n);
   });
 
   it("ignores a redelivered refund", async () => {
