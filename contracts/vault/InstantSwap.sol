@@ -11,6 +11,12 @@ interface ISwapVault {
     function share() external view returns (address);
     function manager() external view returns (address);
     function gate() external view returns (address);
+    function isPartnerToken(address token) external view returns (bool);
+}
+interface ISwapPartnerToken {
+    function partner() external view returns (address);
+    function wrap(uint256 amount, address to) external;
+    function unwrap(uint256 amount, address to) external;
 }
 interface ISwapManager {
     struct VaultInfo { uint64 productId; uint8 tranche; bool registered; }
@@ -41,7 +47,20 @@ interface ISwapDojang { function isVerified(address addr, bytes32 attesterId) ex
 ///         enabled here, so deploy one instance per product.
 ///         The signing key's partner must equal the gate's directPartner (not checked if directPartner is 0),
 ///         the same rule as for direct vault requests.
-///         Swaps bypass the vault, so they are not counted in partner accounting.
+///         These swaps bypass the vault, so this path is not counted in partner accounting.
+///         Partner path: the functions that take a partnerToken (a PartnerShareToken registered on that vault) pay and
+///         take that partner's wrapped token instead of the share. A deposit wraps the share into that token for the
+///         user, and a withdrawal takes the wrapped token and unwraps it, so the volume counts toward that partner
+///         (the wrapped token's supply).
+///         The check is Dojang (no data) or a signature by that token's partner key (with data). Keys of other
+///         partners and the directPartner key are not accepted.
+///         Price, fees, limit and balances are the same as the regular path. Balances hold only shares and assets
+///         (no wrapped tokens).
+///         The partner path accepts only tokens the owner enabled with setPartnerToken (off by default). To stop one
+///         partner, disable its token (its vault path stays open).
+///         A signature carries no path or token: one issued for the partner path also works for that partner's other
+///         tokens and, on a gate whose directPartner is 0, for the regular path (instantDeposit, instantWithdraw).
+///         A gate that issues partner signatures must set directPartner.
 contract InstantSwap is Initializable {
     using SafeERC20 for IERC20;
 
@@ -58,10 +77,15 @@ contract InstantSwap is Initializable {
     mapping(address vault => bool) public enabled;
     uint16 public depositFeeBps;  // fee taken from assets paid into instantDeposit, in bps
     uint16 public withdrawFeeBps; // fee taken from assets paid out by instantWithdraw, in bps
+    mapping(address partnerToken => bool) public partnerTokenOn; // PartnerShareTokens with the partner path enabled (off by default)
+    uint256 private _lock; // reentrancy lock: 2 = a swap function is running
 
     event InstantDeposit(address indexed vault, address indexed user, uint256 assets, uint256 shares, uint256 fee);
     event InstantWithdraw(address indexed vault, address indexed user, uint256 shares, uint256 assets, uint256 fee);
+    event InstantDepositPartner(address indexed vault, address indexed partnerToken, address indexed user, uint256 assets, uint256 shares, uint256 fee);
+    event InstantWithdrawPartner(address indexed vault, address indexed partnerToken, address indexed user, uint256 shares, uint256 assets, uint256 fee);
     event VaultSet(address indexed vault, bool enabled);
+    event PartnerTokenSet(address indexed partnerToken, bool on);
     event PausedSet(bool paused);
     event MaxAssetsSet(uint256 maxAssets);
     event FeesSet(uint16 depositFeeBps, uint16 withdrawFeeBps);
@@ -76,13 +100,25 @@ contract InstantSwap is Initializable {
     error Paused();
     error NotVault();
     error NotVerified(address who);
-    error ChannelMismatch(); // signing key's partner is not the gate's directPartner
+    error ChannelMismatch(); // signing key's partner is not the gate's directPartner (on the partner path, the token's partner)
+    error BadPartnerToken(); // not a PartnerShareToken registered on that vault
+    error PartnerTokenOff(); // the owner has not enabled the partner path for this token
+    error WrapMismatch();    // wrap or unwrap moved a different share amount than requested
+    error Reentered();
     error NoPrice();
     error ZeroAmount();
     error OverLimit(uint256 assets, uint256 maxAssets);
     error InsufficientInventory(address token, uint256 have, uint256 need);
 
     modifier onlyOwner() { if (msg.sender != owner) revert NotOwner(); _; }
+    /// @dev Shared by the six swap functions. A reentry during a partner token's wrap or unwrap would let one incoming
+    ///      share amount pass the balance checks more than once.
+    modifier nonReentrant() {
+        if (_lock == 2) revert Reentered();
+        _lock = 2;
+        _;
+        _lock = 1;
+    }
 
     constructor() { _disableInitializers(); }
 
@@ -98,16 +134,16 @@ contract InstantSwap is Initializable {
     // ── user ──
     /// @notice Pays assets and receives shares immediately: shares = (assets - fee) / last settled price.
     ///         The caller must approve the asset to this contract first.
-    function instantDeposit(address vault, uint256 assets) external returns (uint256) { return _deposit(vault, assets, msg.data[0:0]); }
+    function instantDeposit(address vault, uint256 assets) external nonReentrant returns (uint256) { return _deposit(vault, assets, msg.data[0:0]); }
 
     /// @notice instantDeposit checked by signature. data = gate signature (deposit purpose, vault = this contract).
     ///         Empty data falls back to the Dojang check.
-    function instantDeposit(address vault, uint256 assets, bytes calldata data) external returns (uint256) { return _deposit(vault, assets, data); }
+    function instantDeposit(address vault, uint256 assets, bytes calldata data) external nonReentrant returns (uint256) { return _deposit(vault, assets, data); }
 
     function _deposit(address vault, uint256 assets, bytes calldata data) private returns (uint256 shares) {
         uint256 fee;
         (shares, fee) = quoteDeposit(vault, assets);
-        _check(vault, assets, ACTION_DEPOSIT, data);
+        _check(vault, assets, ACTION_DEPOSIT, data, address(0));
         if (shares == 0) revert ZeroAmount();
         IERC20 share = IERC20(ISwapVault(vault).share());
         _has(share, shares);
@@ -116,24 +152,67 @@ contract InstantSwap is Initializable {
         emit InstantDeposit(vault, msg.sender, assets, shares, fee);
     }
 
+    /// @notice Partner-path deposit: the user receives the same amount of partnerToken (that vault's PartnerShareToken)
+    ///         instead of shares. data = gate signature by that token's partner key (deposit purpose, vault = this
+    ///         contract). Empty data falls back to the Dojang check.
+    function instantDepositPartner(address vault, uint256 assets, bytes calldata data, address partnerToken) external nonReentrant returns (uint256 shares) {
+        if (partnerToken == address(0)) revert BadPartnerToken();
+        uint256 fee;
+        (shares, fee) = quoteDeposit(vault, assets);
+        _check(vault, assets, ACTION_DEPOSIT, data, partnerToken);
+        if (shares == 0) revert ZeroAmount();
+        IERC20 share = IERC20(ISwapVault(vault).share());
+        _has(share, shares);
+        IERC20(ISwapVault(vault).asset()).safeTransferFrom(msg.sender, address(this), assets);
+        // Check by balance that wrap took exactly `shares`; taking less would leave more wrapped tokens than held shares
+        uint256 before = share.balanceOf(address(this));
+        share.forceApprove(partnerToken, shares);
+        ISwapPartnerToken(partnerToken).wrap(shares, msg.sender);
+        if (share.balanceOf(address(this)) + shares != before) revert WrapMismatch();
+        share.forceApprove(partnerToken, 0);
+        emit InstantDepositPartner(vault, partnerToken, msg.sender, assets, shares, fee);
+    }
+
     /// @notice Pays shares and receives assets immediately: assets = shares x last settled price - fee.
     ///         The caller must approve the shares to this contract first.
-    function instantWithdraw(address vault, uint256 shares) external returns (uint256) { return _withdraw(vault, shares, msg.data[0:0]); }
+    function instantWithdraw(address vault, uint256 shares) external nonReentrant returns (uint256) { return _withdraw(vault, shares, msg.data[0:0]); }
 
     /// @notice instantWithdraw checked by signature. data = gate signature (redeem purpose, vault = this contract).
     ///         Empty data falls back to the Dojang check.
-    function instantWithdraw(address vault, uint256 shares, bytes calldata data) external returns (uint256) { return _withdraw(vault, shares, data); }
+    function instantWithdraw(address vault, uint256 shares, bytes calldata data) external nonReentrant returns (uint256) { return _withdraw(vault, shares, data); }
 
     function _withdraw(address vault, uint256 shares, bytes calldata data) private returns (uint256 assets) {
         uint256 fee;
         (assets, fee) = quoteWithdraw(vault, shares);
-        _check(vault, assets + fee, ACTION_REDEEM, data);
+        _check(vault, assets + fee, ACTION_REDEEM, data, address(0));
         if (assets == 0) revert ZeroAmount();
         IERC20 asset = IERC20(ISwapVault(vault).asset());
         _has(asset, assets);
         IERC20(ISwapVault(vault).share()).safeTransferFrom(msg.sender, address(this), shares);
         asset.safeTransfer(msg.sender, assets);
         emit InstantWithdraw(vault, msg.sender, shares, assets, fee);
+    }
+
+    /// @notice Partner-path withdrawal: the user pays `shares` of partnerToken instead of shares (approve it to this
+    ///         contract first). This contract unwraps it and keeps the shares.
+    ///         data = gate signature by that token's partner key (redeem purpose, vault = this contract). Empty data
+    ///         falls back to the Dojang check.
+    function instantWithdrawPartner(address vault, uint256 shares, bytes calldata data, address partnerToken) external nonReentrant returns (uint256 assets) {
+        if (partnerToken == address(0)) revert BadPartnerToken();
+        uint256 fee;
+        (assets, fee) = quoteWithdraw(vault, shares);
+        _check(vault, assets + fee, ACTION_REDEEM, data, partnerToken);
+        if (assets == 0) revert ZeroAmount();
+        IERC20 asset = IERC20(ISwapVault(vault).asset());
+        _has(asset, assets);
+        // Check the received shares by balance before paying assets; otherwise an unwrap that returns no shares would pay out assets alone
+        IERC20 share = IERC20(ISwapVault(vault).share());
+        uint256 before = share.balanceOf(address(this));
+        IERC20(partnerToken).safeTransferFrom(msg.sender, address(this), shares);
+        ISwapPartnerToken(partnerToken).unwrap(shares, address(this));
+        if (share.balanceOf(address(this)) != before + shares) revert WrapMismatch();
+        asset.safeTransfer(msg.sender, assets);
+        emit InstantWithdrawPartner(vault, partnerToken, msg.sender, shares, assets, fee);
     }
 
     // ── views ──
@@ -173,6 +252,14 @@ contract InstantSwap is Initializable {
         emit VaultSet(vault, on);
     }
 
+    /// @notice Enables or disables the partner path for a PartnerShareToken. Vault registration (isPartnerToken) is
+    ///         checked separately on every call.
+    function setPartnerToken(address partnerToken, bool on) external onlyOwner {
+        if (partnerToken == address(0)) revert ZeroAddress();
+        partnerTokenOn[partnerToken] = on;
+        emit PartnerTokenSet(partnerToken, on);
+    }
+
     function setPaused(bool p) external onlyOwner { paused = p; emit PausedSet(p); }
 
     function setMaxAssets(uint256 m) external onlyOwner { maxAssets = m; emit MaxAssetsSet(m); }
@@ -201,11 +288,15 @@ contract InstantSwap is Initializable {
         pendingOwner = address(0);
     }
 
-    // No reentrancy guard: this contract keeps no internal accounting (balances only) and handles only the protocol's
-    // share tokens and product assets. Add one before enabling a vault whose asset has transfer callbacks.
-    function _check(address vault, uint256 assetValue, uint8 action, bytes calldata data) private {
+    /// @dev partnerToken 0 = regular path (signature by the directPartner key). Otherwise it must be a PartnerShareToken
+    ///      registered on that vault and enabled by the owner, and the signature must come from that token's partner key.
+    function _check(address vault, uint256 assetValue, uint8 action, bytes calldata data, address partnerToken) private {
         if (paused) revert Paused();
         if (!enabled[vault]) revert NotVault();
+        if (partnerToken != address(0)) {
+            if (!ISwapVault(vault).isPartnerToken(partnerToken)) revert BadPartnerToken();
+            if (!partnerTokenOn[partnerToken]) revert PartnerTokenOff();
+        }
         if (assetValue == 0) revert ZeroAmount();
         if (assetValue > maxAssets) revert OverLimit(assetValue, maxAssets);
         if (data.length == 0) {
@@ -216,6 +307,11 @@ contract InstantSwap is Initializable {
         ISwapGate gate = ISwapGate(ISwapVault(vault).gate());
         if (address(gate) == address(0)) revert NotVerified(msg.sender);
         address signedBy = gate.check(msg.sender, action, data);
+        if (partnerToken != address(0)) {
+            // The partner path cannot skip this match: only that token's partner key
+            if (signedBy != ISwapPartnerToken(partnerToken).partner()) revert ChannelMismatch();
+            return;
+        }
         address expected = gate.directPartner();
         if (expected != address(0) && signedBy != expected) revert ChannelMismatch();
     }

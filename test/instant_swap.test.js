@@ -140,4 +140,124 @@ describe("instant swap", () => {
     await swap.setPaused(true);
     await expect(swap.connect(u2)[DEP_SIG](V, 100n, await attestation(attester, S, u2.address, 0))).to.be.revertedWithCustomError(swap, "Paused");
   });
+
+  it("partner path: a registered PartnerShareToken is paid out and taken back, admitted by Dojang or that partner's key only", async () => {
+    const [, , , , attester, partner, other, otherPartner, feeTo, direct, directKey] = await ethers.getSigners();
+    const DEP_P = "instantDepositPartner", WD_P = "instantWithdrawPartner";
+    const token = await proxiedInit(owner, "PartnerShareToken", ["Partner JR", "pJR", V, partner.address, feeTo.address]);
+    const T = await token.getAddress();
+    await gate.setVault(S, true, ethers.ZeroAddress, ethers.ZeroHash);
+    await gate.setPartnerKey(attester.address, partner.address);
+    await gate.setPartnerKey(other.address, otherPartner.address);
+    await gate.setPartnerKey(directKey.address, direct.address);
+    await gate.setDirectPartner(direct.address);
+    for (const u of [u1, u2]) await token.connect(u).approve(S, ethers.MaxUint256);
+
+    // tokens not registered on the vault are refused
+    await expect(swap.connect(u1)[DEP_P](V, 100n, "0x", ethers.ZeroAddress)).to.be.revertedWithCustomError(swap, "BadPartnerToken");
+    await expect(swap.connect(u1)[WD_P](V, 100n, "0x", ethers.ZeroAddress)).to.be.revertedWithCustomError(swap, "BadPartnerToken");
+    await expect(swap.connect(u1)[DEP_P](V, 100n, "0x", T)).to.be.revertedWithCustomError(swap, "BadPartnerToken");
+    await vJR.setPartnerToken(T, true);
+    // a token registered on the vault is still refused until the owner enables it
+    await expect(swap.connect(u1)[DEP_P](V, 100n, "0x", T)).to.be.revertedWithCustomError(swap, "PartnerTokenOff");
+    await expect(swap.connect(u1).setPartnerToken(T, true)).to.be.revertedWithCustomError(swap, "NotOwner");
+    await expect(swap.setPartnerToken(T, true)).to.emit(swap, "PartnerTokenSet").withArgs(T, true);
+
+    // Dojang wallet, no signature. The token holds the shares and the user gets the wrapped token (partner volume = supply)
+    const px = await swap.priceOf(V);
+    const out = (100n * 10n ** 18n) / px;
+    const shareBefore = await share.balanceOf(S);
+    const assetBefore = await asset.balanceOf(S), userBefore = await asset.balanceOf(u1.address);
+    await expect(swap.connect(u1)[DEP_P](V, 100n, "0x", T)).to.emit(swap, "InstantDepositPartner").withArgs(V, T, u1.address, 100n, out, 0n);
+    expect(await token.balanceOf(u1.address)).to.equal(out);
+    expect(await token.totalSupply()).to.equal(out);
+    expect(await share.balanceOf(T)).to.equal(out);
+    expect(await share.balanceOf(S)).to.equal(shareBefore - out);
+    expect(await share.allowance(S, T)).to.equal(0n);
+    expect(await asset.balanceOf(S)).to.equal(assetBefore + 100n);
+    expect(await asset.balanceOf(u1.address)).to.equal(userBefore - 100n);
+    expect(await vJR.partnerUnits()).to.deep.equal([[partner.address], [out]]); // counted in the partner volume the vault reports
+
+    // withdrawal: the wrapped token is unwrapped, the shares return to the balance and the supply drops. Fee as on the regular path (15 bps)
+    const [assets, fee] = await swap.quoteWithdraw(V, out);
+    await expect(swap.connect(u1)[WD_P](V, out, "0x", T)).to.emit(swap, "InstantWithdrawPartner").withArgs(V, T, u1.address, out, assets, fee);
+    expect(await token.totalSupply()).to.equal(0n);
+    expect(await share.balanceOf(T)).to.equal(0n);
+    expect(await share.balanceOf(S)).to.equal(shareBefore);
+    expect(await token.balanceOf(S)).to.equal(0n);
+    expect(await asset.balanceOf(S)).to.equal(assetBefore + 100n - assets); // the fee stays in the balance
+    expect(await asset.balanceOf(u1.address)).to.equal(userBefore - 100n + assets);
+
+    // with a deposit fee the amount matches the regular path too
+    await swap.setFees(50, 15);
+    const [qShares, qFee] = await swap.quoteDeposit(V, 200n);
+    expect(qFee).to.equal(1n);
+    await expect(swap.connect(u1)[DEP_P](V, 200n, "0x", T)).to.emit(swap, "InstantDepositPartner").withArgs(V, T, u1.address, 200n, qShares, qFee);
+    expect(await token.balanceOf(u1.address)).to.equal(qShares);
+    await swap.connect(u1)[WD_P](V, qShares, "0x", T);
+    await swap.setFees(0, 15);
+
+    // wallet without Dojang: refused without a signature, and only a signature by that token's partner key passes
+    await expect(swap.connect(u2)[DEP_P](V, 100n, "0x", T)).to.be.revertedWithCustomError(swap, "NotVerified");
+    await expect(swap.connect(u2)[DEP_P](V, 100n, await attestation(other, S, u2.address, 0), T)).to.be.revertedWithCustomError(swap, "ChannelMismatch");
+    await expect(swap.connect(u2)[DEP_P](V, 100n, await attestation(directKey, S, u2.address, 0), T)).to.be.revertedWithCustomError(swap, "ChannelMismatch");
+    const dep = await attestation(attester, S, u2.address, 0);
+    await expect(swap.connect(u2)[DEP_P](V, 100n, dep, T)).to.emit(swap, "InstantDepositPartner");
+    await expect(swap.connect(u2)[DEP_P](V, 100n, dep, T)).to.be.revertedWithCustomError(gate, "NonceUsed");
+    expect(await token.balanceOf(u2.address)).to.equal(out);
+    // clearing directPartner does not turn off the partner-path match
+    await gate.setDirectPartner(ethers.ZeroAddress);
+    await expect(swap.connect(u2)[DEP_P](V, 100n, await attestation(other, S, u2.address, 0), T)).to.be.revertedWithCustomError(swap, "ChannelMismatch");
+    await gate.setDirectPartner(direct.address);
+    // a partner key signature is refused on the regular path (no token), as before
+    await expect(swap.connect(u2)[DEP_SIG](V, 100n, await attestation(attester, S, u2.address, 0))).to.be.revertedWithCustomError(swap, "ChannelMismatch");
+    // a deposit signature cannot withdraw; a redeem signature can
+    await expect(swap.connect(u2)[WD_P](V, out, await attestation(attester, S, u2.address, 0), T)).to.be.revertedWithCustomError(gate, "AttestationMismatch");
+    await expect(swap.connect(u2)[WD_P](V, out, await attestation(attester, S, u2.address, 1), T)).to.emit(swap, "InstantWithdrawPartner");
+
+    // limit, pause and balance checks still apply
+    await expect(swap.connect(u1)[DEP_P](V, 1001n, "0x", T)).to.be.revertedWithCustomError(swap, "OverLimit");
+    // tokens of another vault are refused
+    const tokenSR = await proxiedInit(owner, "PartnerShareToken", ["Partner SR", "pSR", await vSR.getAddress(), partner.address, feeTo.address]);
+    await vSR.setPartnerToken(await tokenSR.getAddress(), true);
+    await expect(swap.connect(u1)[DEP_P](V, 100n, "0x", await tokenSR.getAddress())).to.be.revertedWithCustomError(swap, "BadPartnerToken");
+    await expect(swap.connect(u1)[WD_P](V, 10n, "0x", await tokenSR.getAddress())).to.be.revertedWithCustomError(swap, "BadPartnerToken");
+    await swap.sweep(await share.getAddress(), owner.address, await share.balanceOf(S));
+    await expect(swap.connect(u1)[DEP_P](V, 100n, "0x", T)).to.be.revertedWithCustomError(swap, "InsufficientInventory");
+    await swap.setPaused(true);
+    await expect(swap.connect(u1)[DEP_P](V, 100n, "0x", T)).to.be.revertedWithCustomError(swap, "Paused");
+    // a token the owner disabled is refused (vault registration unchanged)
+    await swap.setPaused(false);
+    await swap.setPartnerToken(T, false);
+    await expect(swap.connect(u1)[DEP_P](V, 100n, "0x", T)).to.be.revertedWithCustomError(swap, "PartnerTokenOff");
+    await expect(swap.connect(u1)[WD_P](V, 10n, "0x", T)).to.be.revertedWithCustomError(swap, "PartnerTokenOff");
+    await swap.setPartnerToken(T, true);
+    // a token removed from the vault is refused again
+    await vJR.setPartnerToken(T, false);
+    await expect(swap.connect(u1)[DEP_P](V, 100n, "0x", T)).to.be.revertedWithCustomError(swap, "BadPartnerToken");
+  });
+
+  it("partner path: a token that moves no shares, or re-enters during unwrap, takes nothing out", async () => {
+    const [, , , , , partner] = await ethers.getSigners();
+    const evil = await (await ethers.getContractFactory("MockReentrantPartnerToken")).deploy(V, partner.address, await share.getAddress(), S);
+    const E = await evil.getAddress();
+    await vJR.setPartnerToken(E, true);
+    await swap.setPartnerToken(E, true);
+    const [a0, s0] = [await asset.balanceOf(S), await share.balanceOf(S)];
+
+    // refused when wrap takes no shares or unwrap returns none
+    await expect(swap.connect(u1).instantDepositPartner(V, 100n, "0x", E)).to.be.revertedWithCustomError(swap, "WrapMismatch");
+    await expect(swap.connect(u1).instantWithdrawPartner(V, 100n, "0x", E)).to.be.revertedWithCustomError(swap, "WrapMismatch");
+
+    // a token that re-enters during unwrap and returns shares once: without the lock, the inner and outer calls would both pass on the same balance increase and pay assets twice
+    await evil.setMode(1);
+    await dojang.set(E, ID, true);
+    await share.connect(u1).transfer(E, 100n);
+    await expect(swap.connect(u1).instantWithdrawPartner(V, 100n, "0x", E)).to.be.revertedWithCustomError(swap, "Reentered");
+    expect([await asset.balanceOf(S), await share.balanceOf(S)]).to.deep.equal([a0, s0]);
+
+    // the lock is released when the call ends
+    await expect(swap.connect(u1)[DEP](V, 100n)).to.emit(swap, "InstantDeposit");
+    await expect(swap.connect(u1)[DEP](V, 100n)).to.emit(swap, "InstantDeposit");
+  });
 });
