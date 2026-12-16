@@ -8,9 +8,10 @@ import { IInvestmentsV2 } from "./interfaces/IInvestmentsV2.sol";
 ///         Only the settlement legs (3, 4, 5) use the chunk fields (COLLECT is always one chunk; tranches <= 10):
 ///         - chunkCount is fixed once at leg start as ceil(N / CHUNK_SIZE), identical in every chunk; retries keep
 ///           (chunkIndex, chunkCount).
-///         - The hub chain accepts at most MAX_CHUNKS = 10 chunks per leg; a leg that exceeds it can never complete.
-///           The hub defers requests beyond a chain's per-round capacity (chunk size x 10) to the next round
-///           (RequestOpsFacet._toNextRound, SettleCommon._promoteNext).
+///         - A FINALIZE leg has at most MAX_CHUNKS = 20 chunks (10 on Solana). A leg with more chunks than the hub chain
+///           accepts can never complete (its registry keeps 32 records per slot, retries included). The hub defers
+///           requests beyond a chain's per-round capacity (chunk size x chunk cap) or the round's total capacity
+///           (MAX_ROUND_REQUESTS) to the next round (RequestOpsFacet._toNextRound, SettleCommon._pullNext).
 library MsgCodec {
     // Kind numbers are shared with off-chain consumers; 6, 7, 8, 12, 14 are retired and must not be reused.
     // Assets do not pass through the hub; messages carry only the minimum transfer amount (only BRIDGE forwards assets).

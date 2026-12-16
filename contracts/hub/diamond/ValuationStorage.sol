@@ -22,8 +22,12 @@ library ValuationStorage {
     // ERC-7201 namespaced storage slot.
     bytes32 internal constant SLOT = 0x840aeddbd2dc966a4a49afe865b4123ca47fd424ed0e682b51d12c50400f8c00;
 
-    /// @dev Max chunks per pallet leg; a leg with more chunks can never complete.
-    uint32 internal constant MAX_CHUNKS = 10;
+    /// @dev Max FINALIZE chunks per chain in one round. The hub chain registry accepts 32 records per leg slot (retries
+    ///      included), so a leg must stay within that to complete; 20 leaves 12 for re-sends. EVM spokes track up to 256
+    ///      chunk bits. The spoke RESPONSE chunk count check uses this value too.
+    uint32 internal constant MAX_CHUNKS = 20;
+    /// @dev Max FINALIZE chunks for a Solana chain; the Solana spoke tracks 16 chunk bits.
+    uint32 internal constant MAX_SVM_CHUNKS = 10;
 
     uint8 internal constant PHASE_IDLE = 0;
     uint8 internal constant PHASE_COLLECTING = 1;
@@ -58,6 +62,10 @@ library ValuationStorage {
     uint8 internal constant REQ_OPEN = 0;
     uint8 internal constant REQ_APPROVED = 1;
     uint8 internal constant REQ_CARRIED = 2;
+    /// @dev PendingReq.carried bits: CARRIED_BIT = carried at least once (the owner can refund it), HELD_BIT = a JR
+    ///      redeem held for coverage (no funds are withdrawn for it).
+    uint8 internal constant CARRIED_BIT = 1;
+    uint8 internal constant HELD_BIT = 2;
     /// @dev Minimum price for approving deposits (1e-6 in WAD). If a tranche's settled price is lower (near-total
     ///      loss), its pending deposits are deferred to the next settle. Minting at such a price would inflate units
     ///      so much that later prices move only in whole wei and recorded value could exceed assets.
@@ -86,10 +94,27 @@ library ValuationStorage {
     uint16 internal constant MIN_NAV_MOVE_BPS = 50;   // lower bound for the NAV breaker limit (0.5%), so it cannot be set tight enough to halt every round
     uint256 internal constant MAX_APR = 0.5e18;       // max rated tranche target annual rate (WAD, 50%)
     uint16 internal constant MIN_CHUNK = 5;           // min FINALIZE chunk size
-    /// @dev Max (chain count x FINALIZE chunk size). Closing a round moves up to chunk size x MAX_CHUNKS queued
-    ///      requests per chain in one tx, about 125k gas each (5 new slots); 30 gives 300 requests, about 38M gas,
-    ///      within the 50M hub tx gas limit.
-    uint256 internal constant MAX_CHAIN_CHUNK = 30;
+    /// @dev Max requests in one round's queue (pending), across all chains (30 per chunk x 20 chunks). This is within
+    ///      the hub chain's per-round limit of 1,000 approval records. Some txs that cannot be split loop over all of
+    ///      pending: the last response (relayer; redeem decisions and chunk planning, about 22M gas for 600 redeems) and
+    ///      trySettle's deferral of young redeems (_deferYoungRedeems, about 100k gas each). With redeemLead on, more
+    ///      than about 450 young redeems would take trySettle over 50M gas. Per-chain caps (chunk size x chunk count
+    ///      cap) apply separately. A settle round close is split across continueFinalize calls (CLOSE_BUDGET).
+    uint256 internal constant MAX_ROUND_REQUESTS = 600;
+    /// @dev Work done in one settle round close call. One unit = clearing or compacting one queue entry (about 25k
+    ///      gas); moving one next-round request costs 5 (5 new slots, about 125k gas). 1,000 units is about 25M gas plus
+    ///      the final close work in the last call, within the 50M hub tx gas limit.
+    uint256 internal constant CLOSE_BUDGET = 1000;
+    uint256 internal constant CLOSE_MOVE_COST = 5;
+    /// @dev Max requests a NAV round close moves from the next-round queue (it runs inside the relayer tx that delivers
+    ///      the last response). The rest are moved by a later close.
+    uint256 internal constant NAV_CLOSE_MOVES = 50;
+    /// @dev Max FINALIZE chunk size for a product with a Solana chain. Above it the fee chunk (above 27, every chunk)
+    ///      cannot be delivered to Solana. The old rule (chain count x chunk size <= 30) kept products with 2 or more
+    ///      chains at 15 or less, which met this limit only by chance.
+    uint16 internal constant MAX_SVM_CHUNK = 20;
+    /// @dev Max chains per product; the same maximum the old rule (30 / min chunk 5) allowed.
+    uint256 internal constant MAX_PRODUCT_CHAINS = 6;
     /// @dev Max length of `owes`. When full, closing a round does not order new cross-chain adapter withdrawals
     ///      until earlier entries are transferred. Price finalization scans the list once.
     uint256 internal constant MAX_OWES = 32;
@@ -174,8 +199,8 @@ library ValuationStorage {
         uint256 pendingDepositAssets;
         PendingReq[] pendingNext;             // queue for the next round; only [nextHead, length) is valid, srcChain 0 = already moved
         uint256 pendingDepositAssetsNext;
-        PendingReq[] carried;                 // unused; deferral uses REQ_CARRIED in pending. Leftover entries are drained once by _promoteNext
-        mapping(bytes32 => bool) heldOf;      // JR redeems held for coverage; no funds are withdrawn for them
+        PendingReq[] carried;                 // unused; deferral uses REQ_CARRIED in pending. Leftover entries are drained once by FinalizeFacet._closeStep
+        mapping(bytes32 => bool) heldOf;      // unused; kept for storage layout. Coverage holds use HELD_BIT in PendingReq.carried (no new slot writes)
         mapping(bytes32 => uint256) pulledOf; // unused; kept for storage layout
         mapping(bytes32 => bool) seenReq;     // accepted requestIds, so a request delivered twice is not approved twice
 
@@ -249,6 +274,11 @@ library ValuationStorage {
         bool    feeRecipientLocked;       // owner locked feeRecipient/feeRecipient32, so with a fee splitter the curator cannot redirect fees around partner and protocol shares
         mapping(uint64 => bytes32) assetOf; // chain => asset chosen at product creation (0 = default: the chain's CCCP token for CCCP bridge, else the base asset)
         mapping(bytes32 => uint64) refundedTo; // request refunded by the owner => its chain (ChainAdminFacet.retryRefund re-sends it); appended at the end
+        // Settle round close progress (FinalizeFacet._closeStep; appended at the end): 0 = not started, 1 = compact
+        // carried requests, 2 = clear approved entries, 3 = promote the next-round queue.
+        uint8  closeStage;
+        uint32 closeRead;  // stage 1: next pending entry to read; stage 3: next pendingNext entry to scan
+        uint32 closeWrite; // stages 1 and 2: number of carried requests kept (compacted into [0, closeWrite)); stage 3: skips still allowed
     }
 
     /// @dev Amount withdrawn from chain `from`'s adapters for chain `to`'s redeems and not yet transferred to `to`.

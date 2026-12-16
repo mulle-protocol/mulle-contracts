@@ -129,9 +129,9 @@ contract ChainAdminFacet is PalletSync {
         uint64 id = c.chainId;
         if (!_s().spokeChains[id].enabled) revert BadChain(id);
         for (uint256 i = 0; i < P.chains.length; i++) if (P.chains[i].chainId == id) revert BadChain(id);
-        // chain count x FINALIZE chunk size <= MAX_CHAIN_CHUNK; otherwise the curator must first lower it via setFinalizeChunkSize.
-        uint16 chunk = _finalizeChunkSize(P);
-        if ((P.chains.length + 1) * chunk > ValuationStorage.MAX_CHAIN_CHUNK) revert BadChunkSize(chunk);
+        if (P.chains.length + 1 > ValuationStorage.MAX_PRODUCT_CHAINS) revert TooManyChains(P.chains.length + 1);
+        uint16 chunk = _finalizeChunkSize(P); // adding a Solana chain caps the chunk size at 20; the curator lowers it first
+        if (_s().spokeChains[id].vm == ValuationStorage.VM_SVM && chunk > ValuationStorage.MAX_SVM_CHUNK) revert BadChunkSize(chunk);
         if (c.adapters.length != c.adapterWeights.length) revert BadWeights();
         if (c.adapters.length == 0 && !c.vaults) revert NoVaultChain(); // neither vaults nor adapters
         uint256 n = c.vaults ? P.trancheCount : 0;
@@ -204,7 +204,7 @@ contract ChainAdminFacet is PalletSync {
         uint256 n = q.length;
         uint256 i;
         while (i < n && q[i].requestId != requestId) i++;
-        if (i == n || q[i].carried == 0) revert NotRefundable(requestId);
+        if (i == n || q[i].carried & ValuationStorage.CARRIED_BIT == 0) revert NotRefundable(requestId);
         ValuationStorage.PendingReq memory r = q[i];
         ValuationStorage.SpokeChain storage sc = _s().spokeChains[r.srcChain];
         // seed: returning it would remove the vault's non-redeemable units. A seed's controller is the spoke Manager on EVM, the product authority PDA on SVM
@@ -217,7 +217,6 @@ contract ChainAdminFacet is PalletSync {
         } else {
             if (P.openRedeems > 0) P.openRedeems--; // redeems queued before the counter existed were not counted (same as FinalizeFacet)
             delete P.redeemQueuedAt[requestId];
-            delete P.heldOf[requestId];
         }
         P.refundedTo[requestId] = r.srcChain;
         _s().investments.record_investment_refund(pid, requestId);

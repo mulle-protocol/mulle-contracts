@@ -79,6 +79,9 @@ abstract contract ValuationBase {
     event Settled(uint64 indexed productId, uint256 indexed settlementId, uint256 productNav, uint256 seniorNav, uint256 juniorNav);
     /// @dev Owner force-closed FINALIZING: number of unsent chunks and number of requests deferred to the next settle.
     event FinalizeForceClosed(uint64 indexed productId, uint256 indexed settlementId, uint256 chunksSkipped, uint256 requestsCarried);
+    /// @notice The settle round close did not finish in this call and continues at stage (1, 2 or 3). pending and pendingNext are
+    ///         the current queue sizes. Settled is emitted when the close finishes.
+    event RoundClosing(uint64 indexed productId, uint256 indexed settlementId, uint8 stage, uint256 pending, uint256 pendingNext);
     event CollectAborted(uint64 indexed productId, uint256 indexed settlementId);
 
     // ── Curator operations ──
@@ -164,6 +167,7 @@ abstract contract ValuationBase {
     error TimelockTooShort(uint32 min);
     error DuplicateAdapter(bytes32 adapter);
     error BadChunkSize(uint16 size);
+    error TooManyChains(uint256 count); // product chain count > MAX_PRODUCT_CHAINS
     error ZeroMinRequest();
     error MinRequestTooLow(); // createProduct minRequest below MIN_MIN_REQUEST
     error BadFee();
@@ -255,6 +259,22 @@ abstract contract ValuationBase {
     function _svmFeeChain(ValuationStorage.Product storage P) internal view returns (bool, uint64 c) {
         c = _feeChain(P);
         return (_s().spokeChains[c].vm == ValuationStorage.VM_SVM, c);
+    }
+
+    /// @dev Whether the product has a Solana (SVM) chain; such products use the FINALIZE chunk size cap MAX_SVM_CHUNK.
+    function _hasSvmChain(ValuationStorage.Product storage P) internal view returns (bool) {
+        for (uint256 i = 0; i < P.chains.length; i++) if (_s().spokeChains[P.chains[i].chainId].vm == ValuationStorage.VM_SVM) return true;
+        return false;
+    }
+
+    /// @dev FINALIZE chunk count cap for chain c (10 on Solana, 20 elsewhere).
+    function _maxChunks(uint64 c) internal view returns (uint256) {
+        return _s().spokeChains[c].vm == ValuationStorage.VM_SVM ? ValuationStorage.MAX_SVM_CHUNKS : ValuationStorage.MAX_CHUNKS;
+    }
+
+    /// @dev Per-round capacity of chain c = chunk size x that chain's chunk count cap.
+    function _chainCap(ValuationStorage.Product storage P, uint64 c) internal view returns (uint256) {
+        return uint256(_finalizeChunkSize(P)) * _maxChunks(c);
     }
 
     /// @dev Vault-only chain: no adapters and weight 0. Users deposit there, but all assets sit in adapters on other

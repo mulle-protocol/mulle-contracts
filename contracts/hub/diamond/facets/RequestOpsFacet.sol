@@ -11,10 +11,11 @@ import { ValuationBase } from "../ValuationBase.sol";
 ///         recorded here; asset movements happen in the batched ROUTE at round close (SettleCommon._planBatch).
 contract RequestOpsFacet is ValuationBase {
     /// @dev Queue for the next round if a settlement is in progress, the next-round queue is non-empty (to keep order),
-    ///      or this chain's capacity for the current round (finalizeChunkSize x MAX_CHUNKS) is full.
+    ///      or the round's total capacity (MAX_ROUND_REQUESTS) or this chain's capacity (_chainCap) is full.
     function _toNextRound(ValuationStorage.Product storage P, uint64 srcChain) internal view returns (bool) {
         if (P.phase != ValuationStorage.PHASE_IDLE || P.nextHead < P.pendingNext.length) return true;
-        uint256 cap = uint256(_finalizeChunkSize(P)) * ValuationStorage.MAX_CHUNKS;
+        if (P.pending.length >= ValuationStorage.MAX_ROUND_REQUESTS) return true;
+        uint256 cap = _chainCap(P, srcChain);
         uint256 c;
         for (uint256 i = 0; i < P.pending.length; i++) if (P.pending[i].srcChain == srcChain) c++;
         return c >= cap;

@@ -23,11 +23,11 @@ import { Addr32 } from "../../../libraries/Addr32.sol";
 contract CuratorFacet is PalletSync {
     uint8 internal constant ACTION_UPDATE = 2; // pallet CrudAction
     uint64 internal constant GRACE = 7 days;   // execution window after the timelock; afterwards the change must be queued again
-    /// @dev Max FINALIZE chunk size. A chunk is processed in one spoke tx (about 30k gas and 96 bytes per item) and one
-    ///      hub continueFinalize chunk (10 items is about 2.2M gas). Moving the next-round queue at close costs about
-    ///      125k gas per request, proportional to chain count x chunk size x MAX_CHUNKS, so chain count x chunk size
-    ///      is limited to MAX_CHAIN_CHUNK to stay within the 50M hub tx gas limit.
-    uint16 internal constant MAX_CHUNK = 30;    // max FINALIZE chunk size (single chain)
+    /// @dev Max FINALIZE chunk size. A chunk is processed in one spoke tx (about 30k gas and 96 bytes per item; a 20KB
+    ///      CCCP body holds about 200 items) and one hub continueFinalize chunk (30 items is about 4.2M gas). Round
+    ///      close is split across calls (CLOSE_BUDGET), so it does not limit the chunk size or the chain count. The
+    ///      chunk count cap per chain is ValuationStorage.MAX_CHUNKS (MAX_SVM_CHUNKS on Solana).
+    uint16 internal constant MAX_CHUNK = 30;    // max FINALIZE chunk size
 
     // ── Timelock ──
     function queueChange(uint64 pid, bytes calldata call) external onlyCurator(pid) returns (bytes32 id) {
@@ -272,21 +272,22 @@ contract CuratorFacet is PalletSync {
         emit MaxNavMoveSet(pid, bps);
     }
 
-    /// @notice FINALIZE chunk size (deposits + redeems; 0 = default 10; between MIN_CHUNK and MAX_CHUNK; chain count x
-    ///         size <= MAX_CHAIN_CHUNK). Per-chain round capacity = size x MAX_CHUNKS. Timelocked in either direction
-    ///         (smaller delays exits; larger may push round txs over the gas limit).
+    /// @notice FINALIZE chunk size (deposits + redeems; 0 = default 10; between MIN_CHUNK and MAX_CHUNK, or MAX_SVM_CHUNK
+    ///         if the product has a Solana chain). Per-chain round capacity = size x chunk count cap (_chainCap); the
+    ///         whole round is capped at MAX_ROUND_REQUESTS. Timelocked in either direction (smaller delays exits;
+    ///         larger may push round txs over the gas limit).
     function setFinalizeChunkSize(uint64 pid, uint16 size) external onlyCurator(pid) {
         ValuationStorage.Product storage P = _s().products[pid];
         if (P.phase != ValuationStorage.PHASE_IDLE) revert AlreadySettling();
         uint16 eff = size == 0 ? 10 : size;
-        if (eff < ValuationStorage.MIN_CHUNK || eff > MAX_CHUNK || P.chains.length * eff > ValuationStorage.MAX_CHAIN_CHUNK) revert BadChunkSize(size);
+        if (eff < ValuationStorage.MIN_CHUNK || eff > MAX_CHUNK || (eff > ValuationStorage.MAX_SVM_CHUNK && _hasSvmChain(P))) revert BadChunkSize(size);
         _gate(pid, eff != _finalizeChunkSize(P));
-        uint256 cap = uint256(eff) * ValuationStorage.MAX_CHUNKS;
         uint256[] memory cnt = new uint256[](P.chains.length);
         for (uint256 i = 0; i < P.pending.length; i++) {
             uint64 c = P.pending[i].srcChain;
             uint256 j;
             while (P.chains[j].chainId != c) j++;
+            uint256 cap = uint256(eff) * _maxChunks(c);
             if (++cnt[j] > cap) revert ChunkSizeTooSmall(c, cnt[j], cap);
         }
         P.finalizeChunkSize = size;

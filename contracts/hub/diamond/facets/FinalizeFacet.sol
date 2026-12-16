@@ -28,7 +28,62 @@ contract FinalizeFacet is SettleCommon {
                 done++;
             }
         }
-        if (P.finSentCount == P.finTotalCount) _closeRound(pid, P);
+        // Close only after every chunk is sent, and only in a call that did not use all of maxChunks, so the last chunk
+        // and the close need not share one tx. The close can span several calls (_closeStep); meanwhile the phase stays
+        // FINALIZING and the caller keeps sending the same call.
+        if (P.finSentCount == P.finTotalCount && (done == 0 || done < maxChunks)) _closeStep(pid, P);
+    }
+
+    /// @dev One step of a settle round close: continues the next stage within the CLOSE_BUDGET work units and calls
+    ///      _finishRound when all stages are done.
+    ///      1) Compacts the carried requests (REQ_CARRIED) to the front in place, resets them to REQ_OPEN and sets
+    ///         CARRIED_BIT (the owner can refund them). The carried deposit total is counted again into
+    ///         pendingDepositAssets. Carried requests are redeems and deposits not approved (depositOk: floor price, mint
+    ///         limit, rated tranche below target, or an unsent chunk of a force-closed FINALIZE). Requests absorbed from
+    ///         the old `carried` array have no carried mark and cannot be refunded until carried once more (NotRefundable).
+    ///      2) Clears the approved entries from the back. Any entries left in the unused `carried` array are drained here once.
+    ///      3) Promotes the next-round queue (_pullNext).
+    ///      No assets move here: the batched ROUTE at close (_planBatch) handles held deposits and redeem withdrawals together.
+    ///      During stages 1 and 2 pending is in an intermediate state; the other functions that change pending (request
+    ///      intake, refunds, chunk size) run only in IDLE.
+    function _closeStep(uint64 pid, ValuationStorage.Product storage P) internal {
+        uint256 u = ValuationStorage.CLOSE_BUDGET;
+        if (P.closeStage == 0) (P.closeStage, P.closeRead, P.closeWrite, P.pendingDepositAssets) = (1, 0, 0, 0);
+        if (P.closeStage == 1) {
+            uint256 n = P.pending.length;
+            uint256 i = P.closeRead;
+            uint256 w = P.closeWrite;
+            uint256 dep = P.pendingDepositAssets;
+            for (; i < n && u > 0; i++) {
+                if (P.pending[i].state != ValuationStorage.REQ_CARRIED) continue; // approved entries are only read (about 2k gas, up to MAX_ROUND_REQUESTS per round)
+                u--;
+                if (w != i) P.pending[w] = P.pending[i];
+                ValuationStorage.PendingReq storage q = P.pending[w];
+                (q.state, q.carried) = (ValuationStorage.REQ_OPEN, q.carried | ValuationStorage.CARRIED_BIT); // same slot; HELD_BIT is kept
+                if (q.orderType == 1) dep += q.amount;
+                w++;
+            }
+            (P.closeRead, P.closeWrite, P.pendingDepositAssets) = (uint32(i), uint32(w), dep);
+            if (i < n) return _closing(pid, P);
+            P.closeStage = 2;
+        }
+        if (P.closeStage == 2) {
+            uint256 w = P.closeWrite;
+            while (P.pending.length > w && u > 0) { P.pending.pop(); u--; }
+            if (P.pending.length > w) return _closing(pid, P);
+            for (uint256 i = 0; i < P.carried.length; i++) P.pending.push(P.carried[i]);
+            if (P.carried.length > 0) delete P.carried;
+            (P.closeStage, P.closeRead, P.closeWrite) = (3, uint32(P.nextHead), uint32(_missCap(P)));
+        }
+        // Stage 3: closeRead = next next-round queue entry to scan, closeWrite = skips still allowed (the scan resumes across calls)
+        (bool cut, uint256 next, uint256 missLeft) = _pullNext(P, u / ValuationStorage.CLOSE_MOVE_COST, P.closeRead, P.closeWrite);
+        if (cut) { (P.closeRead, P.closeWrite) = (uint32(next), uint32(missLeft)); return _closing(pid, P); }
+        P.closeStage = 0;
+        _finishRound(pid, P);
+    }
+
+    function _closing(uint64 pid, ValuationStorage.Product storage P) internal {
+        emit RoundClosing(pid, P.settlementId, P.closeStage, P.pending.length, P.pendingNext.length - P.nextHead - P.nextHoles);
     }
 
     /// @notice Emergency exit from FINALIZING (owner), for when chunk processing keeps failing and the round cannot close.
@@ -37,10 +92,12 @@ contract FinalizeFacet is SettleCommon {
     ///         (no requests, zero payout), marked sent, and the round closes. Approvals in processed chunks stand.
     ///         No chunks are sent here (sending may be what fails). Spokes respond to the next round only after
     ///         receiving every chunk of this round, so after closing a keeper sends each skipped chunk as an empty
-    ///         chunk via retryFinalize. Fee minting in the fee chain's chunk 0 is included in that re-send.
+    ///         chunk via retryFinalize. Fee minting in the fee chain's chunk 0 is included in that re-send. If the
+    ///         close does not finish in one call, continueFinalize carries on with the rest.
     function forceCloseFinalize(uint64 pid) external onlyOwner nonReentrant {
         ValuationStorage.Product storage P = _p(pid);
         if (P.phase != ValuationStorage.PHASE_FINALIZING) revert NotFinalizing();
+        if (P.finSentCount == P.finTotalCount) return _closeStep(pid, P); // every chunk is sent and the close is in progress; nothing to defer, just continue the close
         uint256 sid = P.settlementId;
         uint64[] memory chains = P.finChains[sid];
         uint256 skipped;
@@ -60,7 +117,7 @@ contract FinalizeFacet is SettleCommon {
         }
         P.finSentCount = P.finTotalCount;
         emit FinalizeForceClosed(pid, sid, skipped, carried);
-        _closeRound(pid, P);
+        _closeStep(pid, P);
     }
 
     /// @dev Defers requests in chain c's unsent chunks to the next settle. A request's chunk is found by the same index

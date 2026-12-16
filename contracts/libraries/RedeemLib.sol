@@ -57,12 +57,11 @@ library RedeemLib {
             uint256 assets = q.amount * P.tr[q.tranche].settlePrice / WAD;
             bool isJr = q.tranche == jr;
             if (isJr && sen > 0 && (jv > assets ? jv - assets : 0) * BPS < sen * P.minJrBps) {
-                q.state = ValuationStorage.REQ_CARRIED;
-                P.heldOf[q.requestId] = true; // the batch ROUTE at round close does not withdraw funds for it
+                (q.state, q.carried) = (ValuationStorage.REQ_CARRIED, q.carried | ValuationStorage.HELD_BIT); // same slot; the batch ROUTE at round close does not withdraw funds for it
                 emit RedeemHeldForCoverage(pid, P.settlementId, q.requestId, assets);
                 continue;
             }
-            delete P.heldOf[q.requestId];
+            if (q.carried & ValuationStorage.HELD_BIT != 0) q.carried &= ~ValuationStorage.HELD_BIT;
             if (w.need[ci] == 0 && assets <= w.budget[ci]) {
                 w.budget[ci] -= assets;
                 w.paid[ci] += assets;
@@ -269,7 +268,7 @@ library RedeemLib {
         uint256[] memory raw = new uint256[](n); // need without slack
         for (uint256 k = 0; k < P.pending.length; k++) {
             ValuationStorage.PendingReq storage r = P.pending[k];
-            if (r.orderType != 0 || P.heldOf[r.requestId]) continue;
+            if (r.orderType != 0 || r.carried & ValuationStorage.HELD_BIT != 0) continue;
             uint256 i = _idx(P, r.srcChain);
             uint256 a = r.amount * P.tr[r.tranche].lastPrice / WAD;
             raw[i] += a;

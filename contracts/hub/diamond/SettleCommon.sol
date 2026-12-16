@@ -8,16 +8,22 @@ import { ValuationBase } from "./ValuationBase.sol";
 import { RedeemLib } from "../../libraries/RedeemLib.sol";
 
 /// @title  SettleCommon
-/// @notice Round close logic. NAV rounds close in the price finalization tx; settle rounds close in the last
+/// @notice Round close logic. NAV rounds close in the price finalization tx; settle rounds close in the close stage of
 ///         continueFinalize.
 abstract contract SettleCommon is ValuationBase {
-    /// @dev Apply settled prices -> promote deferred and queued requests -> record tranche settlement on the pallet ->
-    ///      send fund move instructions -> Settled.
-    function _closeRound(uint64 pid, ValuationStorage.Product storage P) internal {
+    /// @dev NAV round close. It runs inside the relayer tx that delivers the last response, so it moves at most
+    ///      NAV_CLOSE_MOVES requests from the next-round queue (there are no approvals, so pending is unchanged).
+    ///      A settle round close is split across calls by FinalizeFacet._closeStep, which then calls _finishRound.
+    function _closeNavRound(uint64 pid, ValuationStorage.Product storage P) internal {
+        _pullNext(P, ValuationStorage.NAV_CLOSE_MOVES, P.nextHead, _missCap(P));
+        _finishRound(pid, P);
+    }
+
+    /// @dev Apply settled prices -> record tranche settlement on the pallet -> send fund move instructions ->
+    ///      batched ROUTE at close -> Settled.
+    function _finishRound(uint64 pid, ValuationStorage.Product storage P) internal {
         uint8 tc = P.trancheCount;
         for (uint8 t = 0; t < tc; t++) P.tr[t].lastPrice = P.tr[t].settlePrice;
-        if (P.settleRound) _promoteNext(P);
-        else _pullNext(P);
         uint256 productNavPost = _recordTrancheSettlement(pid, P);
         _sendMoves(pid, P);
         _planBatch(pid, P);
@@ -31,67 +37,60 @@ abstract contract SettleCommon is ValuationBase {
             tc > 1 ? (P.tr[jr].settlePrice * P.tr[jr].units) / WAD : 0);
     }
 
-    /// @dev After a settle round: drop approved requests from pending and compact the deferred ones (REQ_CARRIED) to
-    ///      the front in place, resetting them to REQ_OPEN; then promote the next-round queue up to per-chain capacity.
-    ///      Deferred requests came from this round's pending (within capacity), so all of them stay. They are redeems
-    ///      and deposits not approved (depositOk: floor price, mint limit, rated tranche below target, or an unsent
-    ///      chunk of a force-closed FINALIZE); their deposit total stays in pendingDepositAssets. Carried requests keep
-    ///      carried = 1, so the owner can refund them (refundRequest); requests absorbed from the old `carried` array
-    ///      have no carried mark and cannot be refunded until carried once more (NotRefundable). No assets move here: the batched ROUTE at close (_planBatch) handles held deposits and
-    ///      redeem withdrawals together. Any entries left in the unused `carried` array are drained once.
-    function _promoteNext(ValuationStorage.Product storage P) internal {
-        uint256 n = P.pending.length;
-        uint256 w;
-        uint256 dep;
-        for (uint256 i = 0; i < n; i++) {
-            if (P.pending[i].state != ValuationStorage.REQ_CARRIED) continue;
-            if (w != i) P.pending[w] = P.pending[i];
-            P.pending[w].state = ValuationStorage.REQ_OPEN;
-            P.pending[w].carried = 1; // same slot; marks the request as refundable by the owner
-            if (P.pending[w].orderType == 1) dep += P.pending[w].amount;
-            w++;
-        }
-        while (P.pending.length > w) P.pending.pop();
-        for (uint256 i = 0; i < P.carried.length; i++) P.pending.push(P.carried[i]);
-        if (P.carried.length > 0) delete P.carried;
-        P.pendingDepositAssets = dep;
-        _pullNext(P);
-    }
-
-    /// @dev Moves the next-round queue into pending from nextHead, up to per-chain capacity. Requests from a full chain
-    ///      are skipped (they stay and lead the next round) while later requests from other chains are moved, so one
-    ///      chain cannot block another. Entries moved from behind a skipped one are cleared to srcChain = 0 (holes,
-    ///      counted in nextHoles). nextHead advances only over leading moved entries and holes. Also runs after NAV
-    ///      rounds (no approvals, so pending is unchanged).
-    ///      Cost bound: at most `cap` (chunk size x MAX_CHUNKS) unmoved entries (skips and holes) are visited per
-    ///      round, and the loop stops once every chain is full. Requests behind a backlog longer than `cap` from one
-    ///      chain advance by at most `cap` entries per round.
-    function _pullNext(ValuationStorage.Product storage P) internal {
-        uint256 cap = uint256(_finalizeChunkSize(P)) * ValuationStorage.MAX_CHUNKS;
-        uint256 n = P.chains.length;
-        uint256[] memory cnt = new uint256[](n);
-        for (uint256 i = 0; i < P.pending.length; i++) cnt[_idx(P, P.pending[i].srcChain)]++;
+    /// @dev Moves the next-round queue into pending from nextHead: up to per-chain capacity (_chainCap), up to
+    ///      MAX_ROUND_REQUESTS in total, and up to maxMoves requests in this call. Requests from a full chain are
+    ///      skipped (they stay and lead the next round) while later requests from other chains are moved, so one chain
+    ///      cannot block another. Entries moved from behind a skipped one are cleared to srcChain = 0 (holes, counted
+    ///      in nextHoles). When the total cap is reached the loop stops for every chain; if the per-chain caps add up
+    ///      to more than the total cap, one chain can fill the round and push other chains' requests to the next round.
+    ///      nextHead advances only over leading moved entries and holes.
+    ///      Resuming (split close): pass from = the entry where the previous call stopped and misses = the skips still
+    ///      allowed, and the scan continues from there. Rescanning from head would count the earlier skips and holes
+    ///      again and use up the allowance early. from > head means some entries before it were already skipped.
+    ///      Cost bound: at most chunk size x MAX_CHUNKS unmoved entries (skips and holes, _missCap) are visited per
+    ///      close, and the loop stops once every chain is full.
+    ///      cut = the call stopped at maxMoves (more requests may still fit); pass next and missLeft to the next call.
+    ///      Requests behind a long backlog from one chain move closer each round until the backlog shrinks.
+    function _pullNext(ValuationStorage.Product storage P, uint256 maxMoves, uint256 from, uint256 misses)
+        internal returns (bool cut, uint256 next, uint256 missLeft)
+    {
+        uint256[] memory room = _chainRoom(P); // remaining capacity per chain
         uint256 full;
-        for (uint256 j = 0; j < n; j++) if (cnt[j] >= cap) full++;
-        uint8 jr = P.trancheCount - 1;
+        for (uint256 j = 0; j < room.length; j++) if (room[j] == 0) full++;
         uint256 h = P.nextHead;
         uint256 holes = P.nextHoles;
-        bool skipped;
-        uint256 misses;
-        for (uint256 i = h; i < P.pendingNext.length && full < n && misses < cap; i++) {
-            ValuationStorage.PendingReq storage r = P.pendingNext[i];
-            if (r.srcChain == 0) { misses++; if (!skipped) { h = i + 1; holes--; } continue; } // hole
+        // An entry was skipped earlier exactly when the current entry is past head; while nothing is skipped, head follows the scan
+        for (next = from < h ? h : from; next < P.pendingNext.length && full < room.length && misses > 0 && P.pending.length < ValuationStorage.MAX_ROUND_REQUESTS; next++) {
+            ValuationStorage.PendingReq storage r = P.pendingNext[next];
+            if (r.srcChain == 0) { misses--; if (h == next) { h = next + 1; holes--; } continue; } // hole
             uint256 j = _idx(P, r.srcChain);
-            if (cnt[j] >= cap) { skipped = true; misses++; continue; }
-            if (++cnt[j] == cap) full++;
+            if (room[j] == 0) { misses--; continue; } // skip; head stops here
+            if (maxMoves == 0) { cut = true; break; }
+            maxMoves--;
+            if (--room[j] == 0) full++;
             P.pending.push(r);
-            if (skipped) { r.srcChain = 0; holes++; } else h = i + 1;
+            if (h < next) { r.srcChain = 0; holes++; } else h = next + 1;
             if (r.orderType != 1) continue;
             P.pendingDepositAssets += r.amount;
             P.pendingDepositAssetsNext -= r.amount;
-            if (r.tranche < jr) P.nextSrDep = P.nextSrDep > r.amount ? P.nextSrDep - r.amount : 0; // clamp: older entries may not be included in the total
+            if (r.tranche < P.trancheCount - 1) P.nextSrDep = P.nextSrDep > r.amount ? P.nextSrDep - r.amount : 0; // clamp: older entries may not be included in the total
         }
         (P.nextHead, P.nextHoles) = (h, holes);
+        missLeft = misses;
+    }
+
+    /// @dev Remaining capacity of each chain in this round: _chainCap minus that chain's requests in pending, never below 0.
+    function _chainRoom(ValuationStorage.Product storage P) internal view returns (uint256[] memory room) {
+        uint256 n = P.chains.length;
+        room = new uint256[](n);
+        uint256[] memory cnt = new uint256[](n);
+        for (uint256 i = 0; i < P.pending.length; i++) cnt[_idx(P, P.pending[i].srcChain)]++;
+        for (uint256 j = 0; j < n; j++) { uint256 c = _chainCap(P, P.chains[j].chainId); room[j] = cnt[j] < c ? c - cnt[j] : 0; }
+    }
+
+    /// @dev Number of skipped entries and holes one close may visit (for a split close, across all its calls).
+    function _missCap(ValuationStorage.Product storage P) internal view returns (uint256) {
+        return uint256(_finalizeChunkSize(P)) * ValuationStorage.MAX_CHUNKS;
     }
 
     /// @dev Sends this settle's payout fund moves ([from, to, amount, ...] collected by _fundRedeems) as one ROUTE per

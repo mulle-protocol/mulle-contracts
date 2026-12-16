@@ -155,6 +155,7 @@ contract RegistryFacet is PalletSync {
         uint256 n = tranches.length;
         if (n == 0 || n > 10) revert BadTranche(); // COLLECT assumes a single chunk (at most 10 tranches)
         if (chains.length == 0) revert NoSpokes();
+        if (chains.length > ValuationStorage.MAX_PRODUCT_CHAINS) revert TooManyChains(chains.length);
         if (_s().productManagerBeacon == address(0)) revert ZeroAddress();
         // minRequest is both the min request amount and the size of the spoke seed (non-redeemable units per tranche).
         // If too small, the seed cannot protect the share price and small deposits could be approved for 0 shares.
@@ -163,13 +164,6 @@ contract RegistryFacet is PalletSync {
         ValuationStorage.Product storage P = _s().products[pid];
         P.trancheCount = uint8(n);
         _storeChains(pid, P, chains);
-        // chain count x FINALIZE chunk size <= MAX_CHAIN_CHUNK (round close gas). With 4+ chains the chunk size is
-        // reduced; from 7 chains it would fall below MIN_CHUNK and creation reverts.
-        if (chains.length * 10 > ValuationStorage.MAX_CHAIN_CHUNK) {
-            uint256 sz = ValuationStorage.MAX_CHAIN_CHUNK / chains.length;
-            if (sz < ValuationStorage.MIN_CHUNK) revert BadChunkSize(uint16(sz));
-            P.finalizeChunkSize = uint16(sz);
-        }
         _checkBridge(P, bridge); // before deploying the ProductManager, so a rejection costs less gas
         P.bridge = bridge;
         (P.lastAccrue, P.lastFeeAt) = (uint64(block.timestamp), uint64(block.timestamp));

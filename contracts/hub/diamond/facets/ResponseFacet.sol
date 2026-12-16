@@ -115,7 +115,7 @@ contract ResponseFacet is SettleCommon {
         ValRecordsLib.mergeAndRecord(address(_s().investments), pid, P.settlementId, P.navValsBuf);
         delete P.navValsBuf;
 
-        if (!P.settleRound) { _closeRound(pid, P); return; }
+        if (!P.settleRound) { _closeNavRound(pid, P); return; }
         _fundRedeems(pid, P);
         _planFinalize(P);
         P.phase = ValuationStorage.PHASE_FINALIZING;
