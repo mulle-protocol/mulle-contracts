@@ -28,6 +28,9 @@ contract ManagerViewFacet is ManagerBase {
         uint256 refundOwed;    // refunded deposits awaiting claimRefund; appended at the end, so decoders of the old 14 fields still read it
     }
 
+    /// @notice Maximum amount (in assets) of one request. 0 = no limit. The minimum is product().minRequest.
+    function maxRequest(uint64 productId) external view returns (uint256) { return _s().products[productId].maxRequest; }
+
     function product(uint64 productId) external view returns (ProductView memory v) {
         ManagerStorage.Product storage P = _s().products[productId];
         v = ProductView(P.status, P.trancheCount, P.paused, P.mcAdapter, P.minRequest, P.poolCash, P.owedAssets,

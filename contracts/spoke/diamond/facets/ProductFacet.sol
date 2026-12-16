@@ -46,6 +46,21 @@ contract ProductFacet is ManagerBase {
         emit InitAllocationSet(productId, adapters, weightBps);
     }
 
+    /// @notice Sets the min and max amount (in assets) of one request, for this product on this chain only. Max 0 = no limit.
+    ///         Only after the seed is in: the seed size was set by minRequest when it was added, and lowering minRequest
+    ///         before that would make the seed smaller. A lower minimum lets small requests use up the fee deposit
+    ///         (feeTank) faster; its floor (_tankFloor) still applies.
+    function setRequestLimits(uint64 productId, uint256 minRequest, uint256 maxRequest) external onlyOwner {
+        ManagerStorage.Product storage P = _deployed(productId);
+        if (!P.seeded) revert NotSeeded();
+        // The minimum floor is the same value the hub uses at product creation (RegistryFacet._minMinRequest, 1 unit of a
+        // 6-decimal asset). Below it, repeated small requests drain the fee deposit, and in a tranche priced above 1 a small
+        // deposit is approved for 0 shares.
+        if (minRequest < 1e6 || (maxRequest != 0 && maxRequest < minRequest)) revert BadRequestLimits();
+        (P.minRequest, P.maxRequest) = (minRequest, maxRequest);
+        emit RequestLimitsSet(productId, minRequest, maxRequest);
+    }
+
     /// @notice Completes deployment when it failed inside the config message delivery tx (e.g. out of gas). Anyone may call.
     function deployProduct(uint64 productId) external nonReentrant { _deploy(productId); }
 

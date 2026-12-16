@@ -111,6 +111,7 @@ library ManagerStorage {
         mapping(address => uint256) partnerPayoutCum;  // partner => total confirmed payout so far (never decreases)
         bool    gateFirst;                             // chain added to a running product; user deposits are rejected until the hub gate (first COLLECT) arrives
         uint256 refundOwed;                            // refunded deposits not yet taken back with claimRefund; a separate portion of poolCash, kept apart from payout funds. Appended at the end
+        uint256 maxRequest;                            // max amount (in assets) of one request: for a deposit the amount the Manager received, for a redeem the shares valued at the last settled price. 0 = no limit. Appended at the end
     }
 
     // ERC-7201 namespaced storage slot.

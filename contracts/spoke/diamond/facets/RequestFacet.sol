@@ -40,6 +40,7 @@ contract RequestFacet is ManagerBase {
         (uint64 pid, uint8 t, ManagerStorage.Product storage P) = _vault();
         _live(P);
         if (assets < P.minRequest) revert BelowMinRequest();
+        if (P.maxRequest != 0 && assets > P.maxRequest) revert AboveMaxRequest(assets, P.maxRequest);
         _checkInvestor(controller); // a non-permitted deposit would be approved but then blocked at share claim (checkTransfer), locking funds; reject it here
         // minRequest 0 means the product needs no seed
         if (P.minRequest > 0 && !P.seeded) revert NotSeeded();
@@ -104,7 +105,10 @@ contract RequestFacet is ManagerBase {
         // Full redemptions skip the check: after a price drop, a holder with only the minimum amount would fall below it (_holdsMore).
         // To request again they must deposit at least the minimum, and the feeTank floor (_tankFloor) still applies.
         uint256 px = P.lastSharePrice[t];
-        if ((px == 0 ? shares : shares * px / WAD) < P.minRequest && _holdsMore(owner)) revert BelowMinRequest();
+        uint256 value = px == 0 ? shares : shares * px / WAD;
+        if (value < P.minRequest && _holdsMore(owner)) revert BelowMinRequest();
+        // the max also applies to a full redeem; a large holding is redeemed in several requests
+        if (P.maxRequest != 0 && value > P.maxRequest) revert AboveMaxRequest(value, P.maxRequest);
         bytes32 requestId = _newRequestId(pid, P);
         _s().reqOf[requestId] = SettleApplyLib.Req(SettleApplyLib.PENDING, 0, t, controller, shares, 0);
         P.userRedReqs[t][controller].push(requestId);

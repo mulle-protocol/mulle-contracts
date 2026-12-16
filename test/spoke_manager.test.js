@@ -254,6 +254,50 @@ describe("spoke Manager diamond", () => {
     await expect(recv(fin(4n, MARK, [1n]))).to.be.reverted; // partner count and amount count differ
   });
 
+  it("request limits: the owner sets one request's minimum and maximum; a redeem is valued at the last price", async () => {
+    const [, , , u, full] = await ethers.getSigners();
+    const PID5 = 80n;
+    const p5 = await addSpokeProduct(mgr, (inner) => recv(inner), { pid: PID5, minRequest: 10n });
+    await recv(encPayload({ kind: 3, settlementId: 1n, aux: ethers.MaxUint256, nums: [10n ** 18n, 15n * 10n ** 17n], chunkIndex: 0, chunkCount: 1 }), 0n, PID5); // JR 1.5
+    const asVault = async (v) => { await helpers.impersonateAccount(v); await helpers.setBalance(v, ethers.parseEther("1")); return mgr.connect(await ethers.getSigner(v)); };
+    const jr = await asVault(p5.vaults[1]);
+    const wl = await ethers.getContractAt("VaultWhitelistHook", (await mgr.hooks())[0]);
+    await wl.setAllowed(p5.vaults[1], [u.address], true);
+
+    await expect(mgr.setRequestLimits(PID5, 2000000n, 20000000n)).to.be.revertedWithCustomError(mgr, "NotSeeded");
+    await asset.mint(owner.address, 20n);
+    await asset.approve(await mgr.getAddress(), 20n);
+    await mgr.seedProduct(PID5);
+    await expect(mgr.connect(u).setRequestLimits(PID5, 2000000n, 20000000n)).to.be.reverted; // owner only
+    await expect(mgr.setRequestLimits(PID5, 0n, 20000000n)).to.be.revertedWithCustomError(mgr, "BadRequestLimits");
+    await expect(mgr.setRequestLimits(PID5, 5000000n, 4000000n)).to.be.revertedWithCustomError(mgr, "BadRequestLimits");
+    await expect(mgr.setRequestLimits(PID5, 999999n, 0n)).to.be.revertedWithCustomError(mgr, "BadRequestLimits"); // below the hub creation floor (1e6)
+    expect(await mgr.maxRequest(PID5)).to.equal(0n); // default = no limit
+    await expect(jr.requestDeposit(u.address, u.address, 1000n)).to.emit(mgr, "DepositRequested");
+    await expect(mgr.setRequestLimits(PID5, 2000000n, 20000000n)).to.emit(mgr, "RequestLimitsSet").withArgs(PID5, 2000000n, 20000000n);
+    expect(await mgr.maxRequest(PID5)).to.equal(20000000n);
+    expect((await mgr.product(PID5)).minRequest).to.equal(2000000n);
+
+    // deposits: from 2 to 20 (6-decimal asset)
+    await expect(jr.requestDeposit(u.address, u.address, 1000000n)).to.be.revertedWithCustomError(mgr, "BelowMinRequest");
+    await expect(jr.requestDeposit(u.address, u.address, 21000000n)).to.be.revertedWithCustomError(mgr, "AboveMaxRequest").withArgs(21000000n, 20000000n);
+    await expect(jr.requestDeposit(u.address, u.address, 2000000n)).to.emit(mgr, "DepositRequested");
+    await expect(jr.requestDeposit(u.address, u.address, 20000000n)).to.emit(mgr, "DepositRequested");
+
+    // redeems: judged by shares x 1.5. u still holds shares after the redeem
+    await helpers.impersonateAccount(mgr.target); await helpers.setBalance(mgr.target, ethers.parseEther("1"));
+    await (await ethers.getContractAt("ShareToken1404", p5.shares[1])).connect(await ethers.getSigner(mgr.target)).mint(u.address, 1n);
+    await expect(jr.requestRedeem(u.address, u.address, 1000000n)).to.be.revertedWithCustomError(mgr, "BelowMinRequest"); // 1.5 → 1
+    await expect(jr.requestRedeem(u.address, u.address, 14000000n)).to.be.revertedWithCustomError(mgr, "AboveMaxRequest").withArgs(21000000n, 20000000n);
+    await expect(jr.requestRedeem(u.address, u.address, 13000000n)).to.emit(mgr, "RedeemRequested"); // 19.5 → 19
+    // a full redeem (owner balance 0 afterwards) is capped too
+    await expect(jr.requestRedeem(full.address, full.address, 14000000n)).to.be.revertedWithCustomError(mgr, "AboveMaxRequest");
+
+    // max 0 = no limit
+    await mgr.setRequestLimits(PID5, 2000000n, 0n);
+    await expect(jr.requestRedeem(u.address, u.address, 14000000n)).to.emit(mgr, "RedeemRequested");
+  });
+
   it("applies the minimum to redeem value (shares × last price) and rejects deposits for non-whitelisted investors", async () => {
     const [, , , u] = await ethers.getSigners();
     const PID3 = 78n;

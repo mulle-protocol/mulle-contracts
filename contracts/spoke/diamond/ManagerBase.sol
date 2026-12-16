@@ -79,6 +79,7 @@ abstract contract ManagerBase {
     /// @dev productId 0 = global pause.
     event PausedSet(uint64 indexed productId, bool paused);
     event GuardianSet(address guardian);
+    event RequestLimitsSet(uint64 indexed productId, uint256 minRequest, uint256 maxRequest);
     event BeaconsSet(address vaultBeacon, address shareBeacon, address mcAdapterBeacon);
     event CccpAssetSet(address token);
     event HooksSet(address whitelistHook, address feeSponsorHook);
@@ -145,6 +146,8 @@ abstract contract ManagerBase {
     error BadAllocation(); // setInitAllocation adapter and weight lengths differ
     error BadTranche();
     error BelowMinRequest();
+    error AboveMaxRequest(uint256 assets, uint256 maxRequest);
+    error BadRequestLimits();
     error NotWhitelisted(address who);
     error NoInvestorCheck(); // vault has neither a share hook nor a gate; requests are refused without an investor check
     error NotSeeded();
