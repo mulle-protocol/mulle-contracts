@@ -282,4 +282,54 @@ describe("partner share token", () => {
     await token.connect(u1)[CLAIM](500n, u1.address, u1.address);
     expect(await token.balanceOf(u1.address)).to.equal(500n);
   });
+
+  it("deposit fee: a slice of the requested assets goes to the fee address, only the rest is requested", async () => {
+    const MGR = await mgr.getAddress();
+    await expect(vJR.connect(u1).setDepositFee(100, feeTo.address)).to.be.revertedWithCustomError(vJR, "NotManagerOwner");
+    await expect(vJR.setDepositFee(1001, feeTo.address)).to.be.revertedWithCustomError(vJR, "BadFee");
+    for (const to of [ethers.ZeroAddress, V, MGR]) {
+      await expect(vJR.setDepositFee(100, to)).to.be.revertedWithCustomError(vJR, "BadFee");
+      await expect(vJR.setWithdrawFee(100, to)).to.be.revertedWithCustomError(vJR, "BadFee");
+    }
+    await expect(vJR.setDepositFee(100, feeTo.address)).to.emit(vJR, "DepositFeeSet").withArgs(100, feeTo.address); // 1%
+
+    // directly at the vault
+    const DEPV = "requestDeposit(uint256,address,address,bytes)";
+    const before = await asset.balanceOf(u1.address);
+    await expect(vJR.connect(u1)[DEPV](1000n, u1.address, u1.address, await attestation(u1.address)))
+      .to.emit(vJR, "DepositFee").withArgs(u1.address, feeTo.address, 10n)
+      .and.to.emit(vJR, "DepositRequest").withArgs(u1.address, u1.address, 0n, u1.address, 990n);
+    expect(before - (await asset.balanceOf(u1.address))).to.equal(1000n); // the payer still pays the full amount
+    expect(await asset.balanceOf(feeTo.address)).to.equal(10n);
+    expect(await vJR.pendingDepositRequest(0, u1.address)).to.equal(990n);
+
+    // through the partner token: the fee comes out of what the token pulled, and no allowance or balance is left on it
+    await token.connect(u2)[DEP4](1000n, u2.address, u2.address, await attestation(u2.address));
+    expect(await asset.balanceOf(feeTo.address)).to.equal(20n);
+    expect(await asset.allowance(T, V)).to.equal(0n);
+    expect(await asset.balanceOf(T)).to.equal(0n);
+    expect(await vJR.pendingDepositRequest(0, u2.address)).to.equal(990n);
+
+    await pump();
+    await settleRound(1, 0n);
+    expect(await vJR.maxDeposit(u1.address)).to.equal(990n);
+    await claimDep(vJR, u1);
+    expect(await share.balanceOf(u1.address)).to.equal(990n);
+    await token.connect(u2)[CLAIM](await token.claimableDepositRequest(0, u2.address), u2.address, u2.address);
+    expect(await token.balanceOf(u2.address)).to.equal(990n);
+
+    // an amount whose fee rounds down to 0 is requested in full with no DepositFee (3-arg requests need the gate whitelist)
+    await gate.setAllowed(V, [u1.address], true);
+    await expect(vJR.connect(u1)[DEP3](99n, u1.address, u1.address)).to.not.emit(vJR, "DepositFee");
+    expect(await vJR.pendingDepositRequest(0, u1.address)).to.equal(99n);
+    await pump();
+    await settleRound(2, 1980n);
+    await claimDep(vJR, u1);
+
+    // back to 0: the full amount is requested
+    await vJR.setDepositFee(0, ethers.ZeroAddress);
+    await vJR.connect(u1)[DEPV](1000n, u1.address, u1.address, await attestation(u1.address));
+    expect(await vJR.pendingDepositRequest(0, u1.address)).to.equal(1000n);
+    expect(await asset.balanceOf(feeTo.address)).to.equal(20n);
+  });
 });

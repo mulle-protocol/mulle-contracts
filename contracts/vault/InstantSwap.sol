@@ -79,6 +79,7 @@ contract InstantSwap is Initializable {
     uint16 public withdrawFeeBps; // fee taken from assets paid out by instantWithdraw, in bps
     mapping(address partnerToken => bool) public partnerTokenOn; // PartnerShareTokens with the partner path enabled (off by default)
     uint256 private _lock; // reentrancy lock: 2 = a swap function is running
+    uint256 public minAssets; // min asset amount per swap (in assets, before fees). 0 = no minimum. Appended at the end of storage
 
     event InstantDeposit(address indexed vault, address indexed user, uint256 assets, uint256 shares, uint256 fee);
     event InstantWithdraw(address indexed vault, address indexed user, uint256 shares, uint256 assets, uint256 fee);
@@ -88,6 +89,7 @@ contract InstantSwap is Initializable {
     event PartnerTokenSet(address indexed partnerToken, bool on);
     event PausedSet(bool paused);
     event MaxAssetsSet(uint256 maxAssets);
+    event MinAssetsSet(uint256 minAssets);
     event FeesSet(uint16 depositFeeBps, uint16 withdrawFeeBps);
     event Swept(address indexed token, address indexed to, uint256 amount);
     event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
@@ -108,6 +110,7 @@ contract InstantSwap is Initializable {
     error NoPrice();
     error ZeroAmount();
     error OverLimit(uint256 assets, uint256 maxAssets);
+    error UnderLimit(uint256 assets, uint256 minAssets);
     error InsufficientInventory(address token, uint256 have, uint256 need);
 
     modifier onlyOwner() { if (msg.sender != owner) revert NotOwner(); _; }
@@ -263,6 +266,7 @@ contract InstantSwap is Initializable {
     function setPaused(bool p) external onlyOwner { paused = p; emit PausedSet(p); }
 
     function setMaxAssets(uint256 m) external onlyOwner { maxAssets = m; emit MaxAssetsSet(m); }
+    function setMinAssets(uint256 m) external onlyOwner { minAssets = m; emit MinAssetsSet(m); }
 
     /// @notice Sets fee rates in bps, each at most MAX_FEE_BPS.
     function setFees(uint16 depositFeeBps_, uint16 withdrawFeeBps_) external onlyOwner { _setFees(depositFeeBps_, withdrawFeeBps_); }
@@ -299,6 +303,7 @@ contract InstantSwap is Initializable {
         }
         if (assetValue == 0) revert ZeroAmount();
         if (assetValue > maxAssets) revert OverLimit(assetValue, maxAssets);
+        if (assetValue < minAssets) revert UnderLimit(assetValue, minAssets);
         if (data.length == 0) {
             if (!isVerified(vault, msg.sender)) revert NotVerified(msg.sender);
             return;

@@ -86,6 +86,12 @@ describe("instant swap", () => {
     await expect(swap.connect(u1)[DEP](await vSR.getAddress(), 100n)).to.be.revertedWithCustomError(swap, "NotVault");
     await expect(swap.connect(u1)[DEP](V, 1001n)).to.be.revertedWithCustomError(swap, "OverLimit").withArgs(1001n, 1000n);
     await expect(swap.connect(u1)[WD](V, 1001n)).to.be.revertedWithCustomError(swap, "OverLimit");
+    // minimum: the same value for deposits and withdrawals; setting it back to 0 removes it
+    await expect(swap.connect(u1).setMinAssets(5n)).to.be.reverted; // owner only
+    await expect(swap.setMinAssets(5n)).to.emit(swap, "MinAssetsSet").withArgs(5n);
+    await expect(swap.connect(u1)[DEP](V, 4n)).to.be.revertedWithCustomError(swap, "UnderLimit").withArgs(4n, 5n);
+    await expect(swap.connect(u1)[WD](V, 4n)).to.be.revertedWithCustomError(swap, "UnderLimit");
+    await swap.setMinAssets(0n);
 
     // insufficient inventory rejects only that direction
     await swap.sweep(await asset.getAddress(), owner.address, await asset.balanceOf(S));

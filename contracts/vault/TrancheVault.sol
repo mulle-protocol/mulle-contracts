@@ -37,6 +37,9 @@ interface IPartnerShareToken { function vault() external view returns (address);
 ///         A partner's volume is that token's totalSupply (partnerUnits).
 ///         Withdrawal fee: on redeem claim, withdrawFeeBps of the assets goes to withdrawFeeTo (if 0, the Manager
 ///         pays the receiver directly).
+///         Deposit fee: on deposit request, depositFeeBps of the assets goes to depositFeeTo and only the rest is
+///         requested from the Manager. The deposit amount seen by the Manager and the hub, the DepositRequest event,
+///         and the pending and claimable amounts all exclude the fee. A refunded deposit does not get the fee back.
 contract TrancheVault is Initializable, ITrancheVault, IERC165 {
     using SafeERC20 for IERC20;
 
@@ -62,6 +65,8 @@ contract TrancheVault is Initializable, ITrancheVault, IERC165 {
     address public withdrawFeeTo;
     mapping(address token => bool) public isPartnerToken; // registered PartnerShareTokens
     address[] private _partnerTokens;                     // list of registered tokens, reported in responses to the hub
+    uint16 public depositFeeBps;
+    address public depositFeeTo;
 
     event DepositRequest(address indexed controller, address indexed owner, uint256 indexed requestId, address sender, uint256 assets);
     event RedeemRequest(address indexed controller, address indexed owner, uint256 indexed requestId, address sender, uint256 shares);
@@ -72,6 +77,8 @@ contract TrancheVault is Initializable, ITrancheVault, IERC165 {
     event WithdrawFeeSet(uint16 bps, address to);
     event PartnerTokenSet(address indexed token, bool ok);
     event WithdrawFee(address indexed controller, address indexed to, uint256 assets);
+    event DepositFeeSet(uint16 bps, address to);
+    event DepositFee(address indexed controller, address indexed to, uint256 assets);
 
     error NotOwner();
     error NotController();
@@ -153,6 +160,12 @@ contract TrancheVault is Initializable, ITrancheVault, IERC165 {
         if (controller != owner && !_mayControl(controller)) revert InvalidController();
         if (assets == 0) revert ZeroAmount();
         // move assets to Manager escrow, then register the request (the Manager checks deposit eligibility)
+        uint256 fee = assets * depositFeeBps / 10_000;
+        if (fee != 0) {
+            IERC20(_asset).safeTransferFrom(owner, depositFeeTo, fee);
+            assets -= fee;
+            emit DepositFee(controller, depositFeeTo, fee);
+        }
         IERC20(_asset).safeTransferFrom(owner, manager, assets);
         ITrancheManager(manager).requestDeposit(controller, owner, assets);
         emit DepositRequest(controller, owner, REQUEST_ID, msg.sender, assets);
@@ -296,10 +309,23 @@ contract TrancheVault is Initializable, ITrancheVault, IERC165 {
 
     /// @notice Withdrawal fee in bps of redeemed assets, sent to `to`. Max 10%. `to` is ignored when bps is 0.
     function setWithdrawFee(uint16 bps, address to) external {
-        _onlyManagerOwner();
-        if (bps > 1000 || (bps != 0 && to == address(0))) revert BadFee();
+        _checkFee(bps, to);
         (withdrawFeeBps, withdrawFeeTo) = (bps, to);
         emit WithdrawFeeSet(bps, to);
+    }
+
+    /// @notice Deposit fee in bps of the assets paid in at deposit request, sent to `to`. Max 10%. `to` is ignored when bps is 0.
+    function setDepositFee(uint16 bps, address to) external {
+        _checkFee(bps, to);
+        (depositFeeBps, depositFeeTo) = (bps, to);
+        emit DepositFeeSet(bps, to);
+    }
+
+    /// @dev The fee recipient cannot be this vault (it has no way to take funds out) or the Manager (the funds would be
+    ///      a balance outside its books).
+    function _checkFee(uint16 bps, address to) private view {
+        _onlyManagerOwner();
+        if (bps > 1000 || (bps != 0 && (to == address(0) || to == address(this) || to == manager))) revert BadFee();
     }
 
     /// @notice Sets the InvestorGate; 0 = no check. The vault must also be enabled on the gate with setVault.
