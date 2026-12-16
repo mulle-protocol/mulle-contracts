@@ -11,4 +11,11 @@ module.exports = {
       metadata: { bytecodeHash: 'none' },
     },
   },
+  networks: {
+    hardhat: {
+      // Run local tests on cancun like the hub chain: later hardforks cap a tx at 2^24 gas, which would hide the
+      // round close tests (up to about 40M gas per tx).
+      hardfork: 'cancun',
+    },
+  },
 };
